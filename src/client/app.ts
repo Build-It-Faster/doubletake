@@ -2,8 +2,9 @@ import { connectStudioCall, type StudioCall } from './call';
 import { RecordingPlayback } from './playback';
 import { saveLocalRecording, localRecordingBlob } from './download';
 import { DevicePreview } from './devices';
+import { takeAssets, assetState, type TakeAsset } from './takes';
 import { api, clockOffset, roomPath } from './api';
-import { localDB, recoverInterrupted, forgetRecording, type Identity } from './local';
+import { localDB, recoverInterrupted, forgetRecording, type LocalRecording, type Identity } from './local';
 import { LocalRecorder } from './recorder';
 import { Uploader } from './uploader';
 
@@ -19,8 +20,14 @@ function notice(message: string, good = false) {
 }
 const error = (e: unknown) => notice(e instanceof Error ? e.message : String(e));
 const input = (id: string) => ($<HTMLInputElement>(id)).value;
-const roomId = location.pathname.match(/^\/studio\/([a-f0-9-]+)$/)?.[1];
+const roomId = location.pathname.match(/^\/studio\/([a-f0-9-]+)(?:\/takes)?$/)?.[1];
 let identity: Identity | undefined;
+let reviewIdentity: Identity | undefined;
+let authenticatedHost = false;
+let currentView: 'studio' | 'takes' = location.pathname.endsWith('/takes') ? 'takes' : 'studio';
+let localSnapshot: LocalRecording[] = [];
+let reviewTimer: ReturnType<typeof setTimeout> | undefined;
+let reviewRunning = false;
 let localStream: MediaStream | undefined;
 let call: StudioCall | undefined;
 let offset = 0;
@@ -59,14 +66,63 @@ async function hostLink(id: string) {
   const { token } = await api(`/rooms/${id}/host-link`, { method: 'POST', body: {} });
   location.href = `/studio/${id}#host=${encodeURIComponent(token)}`;
 }
+const sessionIdentity = () => identity || reviewIdentity;
+const sessionBase = () => `/rooms/${roomId}`;
+const mayManage = () => authenticatedHost || !!sessionIdentity()?.isHost;
+function setView(view: 'studio' | 'takes', historyMode: 'push' | 'replace' | 'none' = 'push') {
+  currentView = view;
+  show('studio-screen', view === 'studio'); show('takes-screen', view === 'takes');
+  for (const name of ['studio', 'takes'] as const) {
+    const tab = $<HTMLButtonElement>(`view-${name}`);
+    tab.setAttribute('aria-selected', String(name === view)); tab.tabIndex = name === view ? 0 : -1;
+  }
+  if (roomId && historyMode !== 'none') history[historyMode === 'push' ? 'pushState' : 'replaceState'](null, '', `/studio/${roomId}${view === 'takes' ? '/takes' : ''}${location.hash}`);
+  clearTimeout(reviewTimer);
+  renderTracks();
+  if (view === 'takes') void loadReview();
+}
+$('device-status').addEventListener('toggle', () => { $('device-status').querySelector('.device-disclosure')!.textContent = $<HTMLDetailsElement>('device-status').open ? 'Close' : 'Details'; });
+$('view-studio').onclick = () => setView('studio');
+$('view-takes').onclick = () => setView('takes');
+$('review-last-take').onclick = () => setView('takes');
+document.querySelector('.session-tabs')!.addEventListener('keydown', event => {
+  const key = (event as KeyboardEvent).key;
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return;
+  event.preventDefault();
+  const next = key === 'Home' ? 'studio' : key === 'End' ? 'takes' : currentView === 'studio' ? 'takes' : 'studio';
+  setView(next); $(`view-${next}`).focus();
+});
+window.addEventListener('popstate', () => { if (roomId) setView(location.pathname.endsWith('/takes') ? 'takes' : 'studio', 'none'); });
+async function loadReview() {
+  if (!roomId || joined || reviewRunning) return;
+  reviewRunning = true;
+  try {
+    const state = await api(sessionBase(), { identity: sessionIdentity() });
+    if (joined) return;
+    latestRoom = state; $('studio-name').textContent = state.name;
+    $('takes-message').textContent = '';
+    await refreshLocal();
+  } catch {
+    $('takes-message').textContent = localSnapshot.some(r => r.room === roomId) ? 'Showing saved local recordings. Uploaded tracks will return when connected.' : 'Enter the studio with your invitation, or sign in as host, to see this session’s takes.';
+    renderTracks();
+  } finally {
+    reviewRunning = false;
+    if (currentView === 'takes' && !joined) reviewTimer = setTimeout(() => void loadReview(), 3000);
+  }
+}
 async function loadRooms() {
   const rooms = await api<any[]>('/rooms');
   $('room-count').textContent = String(rooms.length);
-  $('room-list').innerHTML = rooms.length ? rooms.map(r => `<article class="room-row"><span class="room-icon">Ⅱ</span><div class="room-info"><h3>${escape(r.name)}</h3><p>${escape(new Date(r.created).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }))} · ${r.take} take${r.take === 1 ? '' : 's'} ${r.recording ? '· recording' : r.closed ? '· closed' : ''}</p></div><button class="secondary" data-open="${r.id}">Open studio</button></article>`).join('') : '<p class="hint">Your first conversation starts above.</p>';
+  $('room-list').innerHTML = rooms.length ? rooms.map(r => {
+    const status = r.recording ? 'Recording' : r.pending_recordings ? 'Awaiting uploads' : r.complete_recordings ? 'Ready to review' : r.take ? 'Awaiting recordings' : r.closed ? 'Closed' : 'Ready';
+    return `<article class="room-row"><div class="room-info"><h3>${escape(r.name)}</h3><p>${escape(new Date(r.created).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))} · ${r.take} take${r.take === 1 ? '' : 's'}</p></div><span class="session-state">${status}</span><div class="track-actions"><button class="secondary" data-open="${r.id}">Open studio</button>${r.take ? `<a class="text-button" href="/studio/${r.id}/takes">Review takes</a>` : ''}</div></article>`;
+  }).join('') : '<p class="empty-state">No sessions yet. Create one above to start recording.</p>';
 }
 async function home() {
   show('home');
   const config = await api('/config');
+  authenticatedHost = config.authenticated;
+  show('auth-gate', !config.authenticated); show('session-index', config.authenticated);
   show('google-login', !config.authenticated && config.googleConfigured);
   show('login-form', !config.authenticated && config.passwordConfigured); show('create-form', config.authenticated); show('logout', config.authenticated);
   const authResult = new URLSearchParams(location.search).get('auth');
@@ -189,10 +245,10 @@ $('join-form').addEventListener('submit', event => {
         captureFailure(`${track.kind === 'audio' ? 'Microphone' : 'Camera'} disconnected. Rejoin the studio to select a working device.`);
         localStoppedTake = recorder.take; void recorder.stop(offset, true).then(updateRecorderUI).catch(error);
       });
-      identity = nextIdentity;
+      identity = nextIdentity; reviewIdentity = nextIdentity; clearTimeout(reviewTimer);
       await db.put('identities', identity);
       offset = await clockOffset();
-      joined = true; localStoppedTake = 0;
+      joined = true; localStoppedTake = 0; show('call-state');
       $('mic-toggle').textContent = 'Mute everywhere'; $('camera-toggle').textContent = 'Camera off';
       history.replaceState(null, '', location.pathname);
       $('studio-name').textContent = identity.roomName;
@@ -259,8 +315,8 @@ $('leave').onclick = () => void guarded($('leave'), async () => {
   await preview.stop(); localStream = undefined;
   await wakeLock?.release(); wakeLock = undefined;
   if (identity) void api(`${roomPath(identity)}/leave`, { method: 'POST', identity, body: {} }).catch(() => {});
-  $('videos').replaceChildren(); show('greenroom'); show('in-studio', false); show('invite', false); show('close-studio', false);
-  callStatus('LEFT STUDIO'); await refreshLocal();
+  $('videos').replaceChildren(); show('greenroom'); show('in-studio', false); show('invite', false); show('close-studio', false); show('call-state', false);
+  callStatus('LEFT STUDIO'); await refreshLocal(); setView('takes');
 });
 let polling = false;
 async function poll() {
@@ -271,7 +327,7 @@ async function poll() {
     await api(`${roomPath(i)}/heartbeat`, { method: 'POST', identity: i, body: { ready: !captureError && !!localStream?.getAudioTracks().some(t => t.readyState === 'live'), recordingTake: recorder.active ? recorder.take : null, detail: { capture: $('capture-detail').textContent, freeBytes, pendingBytes, persistent, error: captureError || undefined } } });
     const state = await api(roomPath(i), { identity: i });
     latestRoom = state; lastRoomResponse = Date.now();
-    renderTracks(state.recordings); renderPeople(state.participants); void refreshLocal();
+    renderTracks(); renderPeople(state.participants); void refreshLocal();
     $('close-studio').textContent = state.closed ? 'Reopen studio' : 'Close studio';
     $<HTMLButtonElement>('record').disabled = state.closed || (!state.recording && state.participants.some((p: any) => p.heartbeat > Date.now() - 15000 && !p.ready));
     if (!transition) {
@@ -307,49 +363,84 @@ function updateRecorderUI() {
   $('record').textContent = latestRoom?.recording ? '■ Stop recording' : '● Start recording';
   $('record').setAttribute('aria-label', latestRoom?.recording ? 'Stop recording' : 'Start recording');
   $('record').classList.toggle('stop', !!latestRoom?.recording);
-  show('local-stop', active);
+  show('local-stop', active); show('review-last-take', !!latestRoom?.take && !active && !latestRoom.recording);
+  void refreshLocal();
   $('videos').classList.toggle('recording-ring', active);
 }
 function renderPeople(participants: any[]) {
   const active = participants.filter(p => p.heartbeat > Date.now() - 15000);
   $('people-summary').textContent = `${active.length} / 4 connected`;
-  $('people').innerHTML = participants.map(p => {
+  $('people').innerHTML = participants.filter(p => active.includes(p) || (latestRoom?.take > 0 && p.recording_take === latestRoom.take)).map(p => {
     const online = active.includes(p), detail = JSON.parse(p.detail || '{}');
     const status = !online ? 'Disconnected' : p.recording_take ? `Recording take ${p.recording_take}` : p.ready ? latestRoom?.recording && Date.now() > latestRoom.started + 5000 ? 'Not recording' : 'Ready' : 'Checking devices';
-    return `<div class="person-row"><span class="presence ${online ? 'online' : ''}"></span><strong>${escape(p.name)}${p.is_host ? ' <small>HOST</small>' : ''}</strong><span>${escape(status)}</span><small>${escape(detail.error || detail.capture || '')}</small></div>`;
+    return `<div class="person-row"><span class="presence ${online ? 'online' : ''}"></span><strong>${escape(p.name)}${p.is_host ? ' <small>HOST</small>' : ''}</strong><span>${escape(status)}</span>${detail.error ? `<small class="person-error">${escape(detail.error)}</small>` : ''}</div>`;
   }).join('');
 }
 let renderedTracks = '';
-function renderTracks(recordings: any[]) {
-  const html = recordings.length ? recordings.map(r => `<article class="track-row"><span class="track-type">${r.kind === 'pcm' ? 'WAV' : 'A/V'}</span><div class="track-info"><strong>${escape(r.name)} <span class="muted">/ Take ${r.take}</span></strong><small>${size(r.bytes)} · ${r.uploaded}${r.expected === null ? '' : ` / ${r.expected}`} chunks${r.kind === 'pcm' ? ` · ${r.sample_rate / 1000} kHz / 16-bit / mono` : ''}${r.interrupted ? ' · interrupted capture; inspect playback' : ''}</small></div><span class="track-status ${r.status === 'complete' ? 'complete' : ''}">${escape(r.status)}</span><div class="track-actions">${r.status === 'complete' && (identity?.isHost || r.participant === identity?.participantId) ? `<button class="text-button" data-bucket-preview="${r.id}">Preview</button><button class="text-button" data-download="${r.id}">Download</button>${r.kind === 'av' ? `<button class="text-button" data-finalize="${r.id}">Finalize MKV</button>` : ''}` : ''}</div></article>`).join('') : '<p class="hint">Separate video and WAV tracks will appear here.</p>';
-  if (html !== renderedTracks) { $('tracks').innerHTML = html; renderedTracks = html; }
+function renderTracks() {
+  const assets = takeAssets(latestRoom?.recordings || [], localSnapshot.filter(r => r.room === roomId));
+  const numbers = [...new Set<number>([...(latestRoom?.takes || []).map((t: any) => t.take), ...assets.map(r => r.take)])].sort((a, b) => b - a);
+  $('takes-count').textContent = numbers.length ? String(numbers.length) : '';
+  const duration = (r: TakeAsset) => { if (r.stopped === null) return ''; const seconds = Math.max(0, Math.round((r.stopped - r.started) / 1000)); return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`; };
+  const html = numbers.length ? numbers.map(take => {
+    const recordings = assets.filter(r => r.take === take);
+    const isRecording = (latestRoom?.recording && latestRoom.take === take) || recordings.some(r => r.local?.stopped === null);
+    const status = isRecording ? 'Recording' : recordings.some(r => r.status === 'empty' || r.interrupted) ? 'Check interrupted capture' : recordings.length && recordings.every(r => r.status === 'complete') ? 'Uploaded' : 'Awaiting uploads';
+    const people = [...new Set(recordings.map(r => r.participant))];
+    return `<article class="take-group" data-take="${take}"><header class="take-heading"><h3>Take ${take}</h3><span class="session-state">${status}</span></header>${people.length ? people.map(person => {
+      const tracks = recordings.filter(r => r.participant === person);
+      return `<section class="take-person" data-person="${person}"><h4>${escape(tracks[0].name)}</h4>${tracks.map(r => {
+        const local = !!r.local && r.local.stopped !== null && r.local.expected > 0;
+        const cloud = r.server?.status === 'complete' && (mayManage() || r.participant === sessionIdentity()?.participantId);
+        const kind = r.kind === 'pcm' ? 'WAV' : r.mime.startsWith('video/') ? 'Video' : 'Audio';
+        const waiting = Math.max(0, r.bytes - r.uploadedBytes);
+        const source = r.local ? waiting ? `On this device · ${size(waiting)} awaiting upload` : r.status === 'complete' ? 'Local + uploaded' : 'On this device' : r.status === 'complete' ? 'Uploaded original' : '';
+        const sameKind = tracks.filter(t => t.kind === r.kind);
+        const segment = sameKind.length > 1 ? ` · segment ${sameKind.findIndex(t => t.id === r.id) + 1}` : '';
+        return `<div class="track-row"><span class="track-type">${kind}</span><div class="track-info"><strong>${kind === 'WAV' ? 'Original microphone' : kind === 'Video' ? 'Original camera & audio' : 'Original audio'}${segment}</strong><small>${duration(r)}${source ? ` · ${source}` : ''}</small></div><span class="track-status ${r.status === 'complete' ? 'complete' : ''}">${escape(assetState(r))}</span><div class="track-actions">${local || cloud ? `<button class="secondary" data-play="${r.id}">Play ${kind}</button><details class="asset-options" data-asset-options="${r.id}"><summary>More</summary><div>${local ? `<button class="text-button" data-local-preview="${r.id}">Play local copy</button><button class="text-button" data-local="${r.id}">Save local copy</button>` : ''}${cloud ? `<button class="text-button" data-bucket-preview="${r.id}">Play uploaded original</button><button class="text-button" data-download="${r.id}">Download original</button>${r.kind === 'av' ? `<button class="text-button" data-finalize="${r.id}">Prepare MKV</button>` : ''}` : ''}</div></details>` : ''}</div></div>`;
+      }).join('')}</section>`;
+    }).join('') : '<p class="hint">Waiting for participant recordings to arrive.</p>'}</article>`;
+  }).join('') : '<div class="empty-state"><h3>No takes yet</h3><p>Record in the studio. Your takes will appear here.</p><button class="secondary" data-show-studio>Go to studio</button></div>';
+  if (html !== renderedTracks) {
+    const opened = [...$('tracks').querySelectorAll<HTMLDetailsElement>('details[open]')].map(el => el.dataset.assetOptions);
+    $('tracks').innerHTML = html; renderedTracks = html;
+    $('tracks').querySelectorAll<HTMLDetailsElement>('details').forEach(el => { el.open = opened.includes(el.dataset.assetOptions); });
+  }
 }
 $('tracks').onclick = event => {
-  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-download],[data-finalize],[data-bucket-preview]');
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-download],[data-finalize],[data-bucket-preview],[data-play],[data-show-studio]');
   if (!button) return;
   void guarded(button, async () => {
-    const i = auth(), rec = button.dataset.download || button.dataset.finalize || button.dataset.bucketPreview;
+    if (button.hasAttribute('data-show-studio')) { setView('studio'); return; }
+    const i = sessionIdentity(), rec = button.dataset.download || button.dataset.finalize || button.dataset.bucketPreview || button.dataset.play;
+    if (button.dataset.play) {
+      const asset = takeAssets(latestRoom?.recordings || [], localSnapshot.filter(r => r.room === roomId)).find(r => r.id === rec);
+      if (!asset) throw new Error('This recording is no longer available.');
+      const local = asset.local && asset.local.stopped !== null && asset.local.expected > 0 ? asset.local : undefined;
+      await playback.open({ title: `${asset.name} / Take ${asset.take} / ${asset.kind === 'pcm' ? 'WAV' : 'Original'}`, mime: asset.mime, source: local ? 'local' : 'bucket', interrupted: asset.interrupted, load: local ? () => localRecordingBlob(local) : async () => (await api(`${sessionBase()}/recordings/${rec}/download`, { method: 'POST', identity: i, body: { preview: true } })).url });
+      return;
+    }
     if (button.dataset.bucketPreview) {
       const recording = latestRoom.recordings.find((r: any) => r.id === rec);
       if (!recording) throw new Error('This recording is no longer available.');
-      await playback.open({ title: `${recording.name} / Take ${recording.take} / ${recording.kind === 'pcm' ? 'WAV' : 'Original A/V'}`, mime: recording.mime, source: 'bucket', interrupted: !!recording.interrupted, load: async () => (await api(`${roomPath(i)}/recordings/${rec}/download`, { method: 'POST', identity: i, body: { preview: true } })).url });
+      await playback.open({ title: `${recording.name} / Take ${recording.take} / ${recording.kind === 'pcm' ? 'WAV' : 'Original A/V'}`, mime: recording.mime, source: 'bucket', interrupted: !!recording.interrupted, load: async () => (await api(`${sessionBase()}/recordings/${rec}/download`, { method: 'POST', identity: i, body: { preview: true } })).url });
       return;
     }
-    const result = await api(`${roomPath(i)}/recordings/${rec}/download`, { method: 'POST', identity: i, body: { finalized: !!button.dataset.finalize } });
+    const result = await api(`${sessionBase()}/recordings/${rec}/download`, { method: 'POST', identity: i, body: { finalized: !!button.dataset.finalize } });
     if (result.url) { download(result.url); return; }
     let status = result.job;
     notice('Finalizing the container on the server. Your original is unchanged.', true);
     while (status.status !== 'complete') {
       if (status.status === 'failed') throw new Error(status.error);
       await new Promise(resolve => setTimeout(resolve, 1500));
-      status = await api(`${roomPath(i)}/exports/${result.job.id}`, { identity: i });
+      status = await api(`${sessionBase()}/exports/${result.job.id}`, { identity: i });
     }
-    if (!status.url) status = await api(`${roomPath(i)}/exports/${result.job.id}`, { identity: i });
+    if (!status.url) status = await api(`${sessionBase()}/exports/${result.job.id}`, { identity: i });
     download(status.url);
   });
 };
 $('manifest').onclick = () => void guarded($('manifest'), async () => {
-  const i = auth(); const manifest = await api(`${roomPath(i)}/manifest`, { identity: i });
+  const manifest = await api(`${sessionBase()}/manifest`, { identity: sessionIdentity() });
   downloadBlob(new Blob([JSON.stringify(manifest, null, 2)], { type: 'application/json' }), 'timing-manifest.json');
 });
 async function refreshLocal() {
@@ -358,29 +449,35 @@ async function refreshLocal() {
   try {
     const db = await localDB;
     const recordings = await db.getAll('recordings');
-    let total = 0, pending = 0, takeTotal = 0, takePending = 0;
+    localSnapshot = recordings;
+    let total = 0, pending = 0;
     const rows: string[] = [];
     for (const r of recordings) {
       const bytes = r.bytes || 0, unuploaded = Math.max(0, bytes - (r.uploadedBytes || 0));
       total += bytes; pending += unuploaded;
-      if (!identity || (r.room === identity.room && (!latestRoom?.take || r.take === latestRoom.take))) { takeTotal += bytes; takePending += unuploaded; }
       const percent = uploadPercent(bytes - unuploaded, bytes);
       const progress = bytes ? `${percent}% uploaded · ${size(bytes - unuploaded)} / ${size(bytes)} · ${size(unuploaded)} buffered` : 'No saved bytes yet';
       rows.push(`<article class="recovery-row"><span class="track-type">${r.kind === 'pcm' ? 'WAV' : 'A/V'}</span><div class="track-info"><strong>${escape(r.identity.roomName)} / ${escape(r.identity.name)} / Take ${r.take}</strong><small>${progress} · ${r.synced && !r.expected ? 'empty capture; no media saved' : r.synced ? 'verified in bucket' : r.stopped === null ? 'recording locally' : 'upload pending'}${r.interrupted ? ' · interrupted; playback may need repair' : ''}</small><progress max="100" value="${percent}" aria-label="${escape(r.identity.name)} take ${r.take} ${r.kind} upload progress"></progress></div><div class="track-actions">${r.stopped !== null && r.expected ? `<button class="text-button" data-local-preview="${r.id}">Preview local</button><button class="text-button" data-local="${r.id}">Save local</button>` : ''}${r.synced ? `<button class="text-button danger" data-forget="${r.id}">Remove copy</button>` : ''}</div></article>`);
     }
     $('upload-transport').textContent = uploader.paused ? 'Paused' : uploader.transport;
     pendingBytes = pending;
-    const uploaded = takeTotal - takePending, percent = uploadPercent(uploaded, takeTotal);
-    $('upload-percent').textContent = takeTotal ? `${percent}%` : '—';
-    $<HTMLProgressElement>('upload-progress').value = percent;
-    $('upload-detail').textContent = takeTotal ? `${size(uploaded)} uploaded / ${size(takeTotal)} saved · ${size(takePending)} buffered` : 'No saved media yet.';
+    const devicePercent = uploadPercent(total - pending, total);
+    $('upload-percent').textContent = total ? `${devicePercent}% uploaded` : '';
+    const finalizing = recordings.some(r => r.stopped !== null && !r.synced);
+    const interrupted = recordings.filter(r => r.interrupted).length;
+    $('device-status-label').textContent = `${recorder.active ? 'Recording locally' : pending ? uploader.paused ? 'Uploads paused' : 'Uploading' : finalizing ? 'Confirming uploads' : total ? 'Upload complete' : recordings.length ? 'No media saved' : 'This device is ready'}${pending ? ` · ${size(pending)} waiting to upload` : ''}${!recorder.active && interrupted ? ` · ${interrupted} interrupted capture${interrupted === 1 ? '' : 's'}` : ''}`;
+    $('device-status').classList.toggle('is-recording', recorder.active);
+    show('device-empty', !recordings.length);
+    $<HTMLProgressElement>('upload-progress').value = devicePercent;
+    $('upload-detail').textContent = total ? `${size(total - pending)} uploaded / ${size(total)} saved · ${size(pending)} buffered` : 'No saved media yet.';
     $('recovery-upload-summary').textContent = total ? `${uploadPercent(total - pending, total)}% of this device’s saved media uploaded · ${size(pending)} still buffered${recordings.some(r => r.stopped === null) ? ' · percentage updates as recording grows' : ''}` : '';
-    $('local-bytes').textContent = size(takeTotal); $('pending-bytes').textContent = size(takePending);
+    $('local-bytes').textContent = size(total); $('pending-bytes').textContent = size(pending);
     if (uploader.paused) $('upload-state').textContent = 'Uploads paused. Local capture continues; resume before leaving.';
     else if (uploader.lastError) $('upload-state').textContent = uploader.lastError;
     else if (!pending && recordings.every(r => r.synced || !r.expected)) $('upload-state').textContent = 'All saved chunks are verified in your bucket.';
     else if (pending && navigator.onLine) $('upload-state').textContent = 'Uploading in the background. Keep this tab open until finished.';
     show('recovery', recordings.length > 0);
+    renderTracks();
     const html = rows.join(''); if ($('recovery-list').innerHTML !== html) $('recovery-list').innerHTML = html;
   } catch (e) { error(e); }
   finally { localRefreshRunning = false; if (localRefreshPending) { localRefreshPending = false; setTimeout(() => void refreshLocal(), 250); } }
@@ -388,7 +485,7 @@ async function refreshLocal() {
 $('pause-upload').onclick = () => { uploader.setPaused(!uploader.paused); $('pause-upload').textContent = uploader.paused ? 'Resume uploads' : 'Pause uploads'; };
 $('pause-upload').textContent = uploader.paused ? 'Resume uploads' : 'Pause uploads';
 $('retry').onclick = () => { uploader.setPaused(false); $('pause-upload').textContent = 'Pause uploads'; void uploader.tick(); notice('Retrying outstanding uploads.', true); };
-$('recovery-list').onclick = event => {
+const handleLocalAction = (event: MouseEvent) => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-local],[data-forget],[data-local-preview]');
   if (!button) return;
   void guarded(button, async () => {
@@ -406,7 +503,9 @@ $('recovery-list').onclick = event => {
     try { await saveLocalRecording(rec); } catch (e) { if (!(e instanceof DOMException && e.name === 'AbortError')) throw e; }
   });
 };
-window.addEventListener('online', () => { void uploader.tick(); if (joined) void poll(); });
+$('recovery-list').onclick = handleLocalAction;
+$('tracks').addEventListener('click', handleLocalAction);
+window.addEventListener('online', () => { void uploader.tick(); if (joined) void poll(); else if (roomId && currentView === 'takes') void loadReview(); else if (!roomId) void home().catch(() => {}); });
 window.addEventListener('beforeunload', event => { if (recorder.active || pendingBytes > 0) { event.preventDefault(); event.returnValue = ''; } });
 document.addEventListener('click', () => { document.querySelectorAll('audio').forEach(a => { void a.play().catch(() => {}); }); });
 setInterval(() => {
@@ -416,6 +515,7 @@ setInterval(() => {
 document.addEventListener('visibilitychange', () => { void requestWakeLock(); if (joined && document.visibilityState === 'hidden') notice('Keep this tab visible when possible. Device sleep can interrupt capture.'); });
 setInterval(() => { $<HTMLMeterElement>('studio-mic-meter').value = $<HTMLMeterElement>('mic-meter').value; }, 100);
 setInterval(() => { void updateStorage().catch(() => {}); }, 10000);
+setInterval(() => { if (!roomId && authenticatedHost && navigator.onLine && document.visibilityState === 'visible') void loadRooms().catch(() => {}); }, 5000);
 async function boot() {
   if ('serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js').catch(() => {});
   await updateStorage().catch(() => {});
@@ -424,10 +524,14 @@ async function boot() {
   if (roomId) {
     show('studio');
     const saved = await (await localDB).get('identities', roomId);
+    reviewIdentity = saved;
+    try { authenticatedHost = (await api('/config')).authenticated; } catch { /* Local takes stay available offline. */ }
+    show('nav-sessions', mayManage());
+    setView(currentView, 'none');
     if (saved) { $<HTMLInputElement>('display-name').value = saved.name; $('studio-name').textContent = saved.roomName; }
-    await devices();
-    navigator.mediaDevices.addEventListener('devicechange', () => void devices().catch(error));
-  } else { try { await home(); } catch { show('home'); notice('Server unavailable. Your saved local copies remain accessible below. Uploads will retry automatically.'); } }
+    await devices().catch(error);
+    navigator.mediaDevices?.addEventListener('devicechange', () => void devices().catch(error));
+  } else { try { await home(); } catch { show('home'); show('auth-gate'); notice('Server unavailable. Your saved local copies remain accessible below. Uploads will retry automatically.'); } }
 }
 // One recorder/uploader per browser profile. A second tab must not finalize an active first tab's files.
 if (navigator.locks) {

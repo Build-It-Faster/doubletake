@@ -1,28 +1,23 @@
 <!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f1f0e9"><meta name="description" content="A private recording room. Local originals, separate tracks, and visible upload progress.">
-  <title>Doubletake — Recording room</title>
-  <link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script>
-</head>
-<body>
-  <header class="topbar"><a class="brand" href="/" aria-label="Doubletake home"><span class="brand-icon" aria-hidden="true">Ⅱ</span> doubletake<span class="badge">CAPTURE</span></a><span class="top-note">The recording room.</span><span class="system"><i></i> LOCAL ORIGINALS</span></header>
-  <div id="notice" role="status" class="notice" hidden></div>
-  <main id="home" hidden>
-    <div class="eyebrow">INDEPENDENT RECORDING / DOUBLETAKE</div>
-    <div class="hero"><div><h1>Your studio,<br><span>ready to roll.</span></h1><p>One room for the conversation.<br>An original recording on every device.</p></div><div class="room-stamp" aria-hidden="true"><span>VIDEO + AUDIO</span><strong>REC<span>●</span></strong><span>KEEP THE ORIGINALS.</span></div></div>
-    <div class="home-columns"><section class="panel"><div class="section-label">01 / MAKE A SESSION</div><h2>Who’s coming to the studio?</h2>
-      <div id="google-login" hidden><a class="primary google-button" href="/api/auth/google/start">Continue with Google</a><p class="hint">Host access is limited to approved accounts.</p></div>
-      <form id="login-form" hidden><label for="password">Host password</label><div class="input-row"><input id="password" type="password" autocomplete="current-password" required placeholder="Your studio password"><button class="primary">Unlock studio</button></div><p class="hint" id="login-hint">Joining as a guest? Open your host’s invitation.</p></form>
-      <p id="auth-message" class="hint" hidden></p>
-      <form id="create-form" hidden><label for="room-name">Session name</label><div class="input-row"><input id="room-name" maxlength="100" required placeholder="e.g. Thursday conversations"><button class="primary">Create studio</button></div><p class="hint">Four people. Separate tracks. Your storage.</p></form>
-    </section><aside class="panel how"><div class="section-label">THE SESSION, IN THREE STEPS</div><div><b>01</b><span>Check your signal<small>Set your frame and microphone level.</small></span></div><div><b>02</b><span>Have the conversation<small>Record locally, even through an outage.</small></span></div><div><b>03</b><span>Check the originals<small>Preview your take. Watch uploads finish.</small></span></div></aside></div>
-    <section class="sessions"><div class="section-head"><h2>Session log <span id="room-count"></span></h2><button id="logout" class="text-button" hidden>Lock studio</button></div><div id="room-list" class="room-list"><p class="hint">Unlock your studio to see your sessions.</p></div></section>
-  </main>
-  <main id="studio" hidden>
-    <div class="studio-heading"><div><a class="back" href="/">← Session log</a><h1 id="studio-name">The studio</h1></div><div class="studio-actions"><span id="call-state" class="pill">NOT CONNECTED</span><button id="close-studio" class="text-button" hidden>Close studio</button><button id="invite" class="secondary" hidden>Copy guest invite</button></div></div>
-    <section id="greenroom" class="panel"><div class="section-label">01 / SIGNAL CHECK</div><h2>Find your frame.</h2><p class="muted">Put on headphones. Speak at your normal distance, then try your loudest expected voice.</p>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#f1f0e9">
+<meta name="description" content="Choose a session, record together, and check your takes."><title>Doubletake</title>
+<link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script>
+</head><body>
+<header class="topbar"><a class="brand" href="/" aria-label="Doubletake home"><span class="brand-icon" aria-hidden="true">Ⅱ</span> doubletake</a><a id="nav-sessions" class="text-button" href="/">Sessions</a></header>
+<div id="notice" role="status" class="notice" hidden></div>
+<main id="home" hidden>
+  <div class="page-heading"><h1>Sessions</h1><button id="logout" class="text-button" hidden>Sign out</button></div>
+  <section id="auth-gate" class="auth-gate" hidden><h2>Host sign-in</h2><div id="google-login" hidden><a class="primary google-button" href="/api/auth/google/start">Continue with Google</a></div>
+  <form id="login-form" hidden><label for="password">Host password</label><div class="input-row"><input id="password" type="password" autocomplete="current-password" required placeholder="Your studio password"><button class="primary">Unlock studio</button></div><p class="hint" id="login-hint">Guests can enter directly through their invitation.</p></form><p id="auth-message" class="hint" hidden></p></section>
+  <form id="create-form" class="new-session" hidden><label for="room-name">Session name</label><div class="input-row"><input id="room-name" maxlength="100" required placeholder="Name your next session"><button class="primary">Create session</button></div></form>
+  <section id="session-index" class="session-index" hidden><div class="section-head"><h2>Your sessions <span id="room-count"></span></h2></div><div id="room-list" class="room-list"></div></section>
+</main>
+<main id="studio" hidden>
+  <div class="studio-heading"><h1 id="studio-name">Session</h1><div class="studio-actions"><span id="call-state" class="pill" hidden>NOT CONNECTED</span><button id="invite" class="secondary" hidden>Copy guest invite</button><details class="session-menu"><summary>Session options</summary><div><button id="manifest" class="text-button">Download timing manifest</button><button id="close-studio" class="text-button" hidden>Close studio</button></div></details></div></div>
+  <nav class="session-tabs" role="tablist" aria-label="Session views"><button id="view-studio" role="tab" aria-selected="true" aria-controls="studio-screen">Studio</button><button id="view-takes" role="tab" aria-selected="false" aria-controls="takes-screen">Takes <span id="takes-count"></span></button></nav>
+  <section id="studio-screen" role="tabpanel" aria-labelledby="view-studio">
+      <section id="greenroom" class="panel"><h2>Ready to join?</h2><p class="muted">Choose your devices and check your signal. Headphones recommended.</p>
       <form id="join-form"><div class="join-fields"><div><label for="display-name">Your name</label><input id="display-name" maxlength="60" placeholder="What should we call you?" required></div><div><label for="camera">Camera</label><select id="camera"><option value="">Default camera</option><option value="none">Audio only</option></select></div><div><label for="microphone">Microphone</label><select id="microphone"><option value="">Default microphone</option></select></div></div>
       <div class="preflight"><div class="space-y-4"><div class="preview-frame"><video id="preview-video" autoplay playsinline muted></video><span id="preview-label">Your camera preview appears here.</span></div><div class="flex items-center gap-4"><button type="button" id="preview" class="secondary">Check camera & microphone</button><meter id="mic-meter" min="0" max="1" value="0" aria-label="Microphone level"></meter></div><p id="storage-detail" class="hint">Checking local storage…</p></div><div class="gain-panel ">
   <div class="flex items-center justify-between gap-3"><span class="section-label">MIC GAIN CHECK</span><button type="button" class="text-button" data-mic-reset>Reset peaks</button></div>
@@ -33,27 +28,29 @@
 </div></div>
       <div class="join-footer"><p class="hint">Entering lets your host record your selected camera and microphone. Keep this tab open during capture and upload.</p><button class="primary" id="join-button">Enter studio</button></div></form>
     </section>
-    <div id="in-studio" hidden>
-      <div class="studio-layout"><section class="stage"><div id="videos" class="video-grid"></div><div class="stage-controls"><div class="flex flex-wrap gap-2"><button id="mic-toggle" class="secondary">Mute everywhere</button><button id="camera-toggle" class="secondary">Camera off</button><button id="reconnect" class="secondary" hidden>Reconnect call</button></div><button id="leave" class="text-button">Leave studio</button></div><p class="stage-caption">CONVERSATION ON THE CALL. ORIGINALS ON YOUR DEVICE.</p></section>
-      <aside class="panel recorder-panel"><div class="section-label">02 / CAPTURE</div><div id="record-state" class="record-state"><i></i><span>Ready when you are</span></div><div id="timer" class="timer">00:00</div><p id="take-label" class="hint">Your next take starts here.</p><button id="record" class="primary record-button" hidden>● Start recording</button><p id="guest-control" class="hint" hidden>Your host starts and stops the take.</p><button id="local-stop" class="secondary" hidden>Stop my recording</button>
-      <div class="recorder-divider"></div><div class="metric"><span>Mic signal</span><div class="flex items-center gap-2"><span class="font-mono text-xs" data-mic-current>—</span><small>dBFS</small><meter id="studio-mic-meter" min="0" max="1" value="0" aria-label="Live microphone level"></meter></div></div>
-      <details class="mic-details"><summary>Inspect mic gain</summary><div class="gain-panel gain-panel-compact">
+
+  <div id="in-studio" hidden><div class="studio-layout"><section class="stage"><div id="videos" class="video-grid"></div><div class="stage-controls"><div class="flex flex-wrap gap-2"><button id="mic-toggle" class="secondary">Mute everywhere</button><meter id="studio-mic-meter" min="0" max="1" value="0" aria-label="Live microphone level"></meter><button id="camera-toggle" class="secondary">Camera off</button><button id="reconnect" class="secondary" hidden>Reconnect call</button></div><button id="leave" class="text-button">Leave studio</button></div></section>
+
+    <aside class="panel recorder-panel"><div id="record-state" class="record-state"><i></i><span>Ready when you are</span></div><div id="timer" class="timer">00:00</div><p id="take-label" class="hint">Your next take starts here.</p><button id="record" class="primary record-button" hidden>● Start recording</button><p id="guest-control" class="hint" hidden>Your host starts and stops the take.</p><button id="local-stop" class="secondary" hidden>Stop my recording</button><button id="review-last-take" class="secondary" hidden>Review takes</button>
+    <div class="people-heading"><h2>People</h2><span id="people-summary" class="hint"></span></div><div id="people"></div>
+    <details class="mic-details"><summary>Inspect mic gain</summary><div class="gain-panel gain-panel-compact">
   <div class="flex items-center justify-between gap-3"><span class="section-label">MIC GAIN CHECK</span><button type="button" class="text-button" data-mic-reset>Reset peaks</button></div>
   <div class="gain-metrics"><div><span>Current peak</span><strong data-mic-current>—</strong><small>dBFS</small></div><div><span>10s maximum</span><strong data-mic-loudest>—</strong><small>dBFS</small></div><div><span>Ceiling hits</span><strong data-mic-hits>0</strong><small>50 ms windows</small></div></div>
   <canvas data-mic-chart aria-label="Ten second microphone peak and RMS level history"></canvas>
   <div class="gain-advice"><strong data-mic-advice data-tone="idle">Check your microphone before recording.</strong><span data-mic-detail>Aim for loudest peaks between −12 and −6 dBFS.</span></div>
   <p class="tiny">Adjust microphone or interface input gain, not speaker volume. This meter observes your input; it does not change it.</p>
 </div></details>
-      <div class="upload-overview"><div class="metric"><span>This take uploaded</span><strong id="upload-percent">—</strong></div><progress id="upload-progress" max="100" value="0" aria-label="Upload progress for saved bytes"></progress><p id="upload-detail" class="tiny">No saved media yet.</p></div>
-      <div class="metric"><span>Saved on this device</span><strong id="local-bytes">0 MB</strong></div><div class="metric"><span>Still buffered</span><strong id="pending-bytes">0 MB</strong></div>
-      <details class="storage-details"><summary>Storage & connection</summary><div class="metric"><span>Free local space</span><strong id="free-space">—</strong></div><div class="metric"><span>Upload path</span><strong id="upload-transport">Direct to bucket</strong></div><div class="metric"><span>Capture</span><strong id="capture-detail">—</strong></div></details>
-      <p id="upload-state" class="hint">Saved locally before uploading.</p><p class="tiny">An outage can interrupt the call. Keep this tab open; local capture continues.</p></aside></div>
-      <section class="participants-panel panel"><div class="section-head"><h2>In the room</h2><span id="people-summary" class="hint"></span></div><div id="people" class="people-list"></div></section>
-      <section class="sessions"><div class="section-head"><div><div class="eyebrow">03 / CHECK THE TAKE</div><h2>Session tracks</h2></div><button id="manifest" class="text-button">Timing manifest</button></div><div id="tracks" class="tracks"><p class="hint">Separate video and WAV tracks will appear here.</p></div></section>
-    </div>
-  </main>
-  <section id="recovery" class="recovery" hidden><div class="section-head"><div><div class="eyebrow">ON THIS DEVICE</div><h2>Your safety copies</h2></div><div class="track-actions"><button id="pause-upload" class="secondary">Pause uploads</button><button id="retry" class="secondary">Retry uploads</button></div></div><p class="hint">Local originals stay in this browser. Preview before removing a copy; reopen this site on the same device to finish uploads.</p><div id="recovery-upload-summary" class="hint"></div><div id="recovery-list"></div></section>
-  <dialog id="recording-playback" aria-labelledby="playback-title"><div class="playback-heading"><div><div class="eyebrow">ORIGINAL / PLAYBACK</div><h2 id="playback-title">Your take</h2></div><button class="secondary" data-close-preview aria-label="Close recording preview">Close ✕</button></div><p id="playback-status" class="hint" role="status"></p><video id="playback-video" controls playsinline preload="metadata" hidden></video><audio id="playback-audio" controls preload="metadata" hidden></audio><p id="playback-hint" class="tiny"></p></dialog>
-  <footer><a href="https://github.com/Build-It-Faster/doubletake">DOUBLETAKE / KEEP THE ORIGINALS.</a><span>1080p target · 48 kHz target · local capture</span></footer>
-</body>
-</html>
+    </aside></div></div>
+  </section>
+  <section id="takes-screen" role="tabpanel" aria-labelledby="view-takes" hidden><div class="section-head takes-heading"><h2>Takes</h2><p id="takes-message" class="hint"></p></div><div id="tracks" class="takes-list"></div></section>
+</main>
+<details id="device-status" class="device-status"><summary><span class="device-dot" aria-hidden="true"></span><span id="device-status-label" role="status">This device is ready</span><span id="upload-percent" class="device-percent">—</span><span class="device-disclosure">Details</span></summary>
+  <div class="device-panel"><div class="section-head"><h2>On this device</h2><div class="track-actions"><button id="pause-upload" class="secondary">Pause uploads</button><button id="retry" class="secondary">Retry uploads</button></div></div>
+  <p id="device-empty" class="hint">Local files and unfinished uploads will appear here.</p>
+  <section id="recovery" hidden><progress id="upload-progress" max="100" value="0" aria-label="Upload progress for saved bytes"></progress><p id="upload-detail" class="hint">No saved media yet.</p><p id="recovery-upload-summary" class="tiny"></p><div id="recovery-list"></div></section>
+  <p id="upload-state" class="hint">Saved locally before uploading.</p>
+  <details class="storage-details"><summary>Storage & connection</summary><div class="metric"><span>Saved on this device</span><strong id="local-bytes">0 MB</strong></div><div class="metric"><span>Awaiting upload</span><strong id="pending-bytes">0 MB</strong></div><div class="metric"><span>Free local space</span><strong id="free-space">—</strong></div><div class="metric"><span>Upload path</span><strong id="upload-transport">Direct to bucket</strong></div><div class="metric"><span>Capture</span><strong id="capture-detail">—</strong></div></details>
+  </div>
+</details>
+<dialog id="recording-playback" aria-labelledby="playback-title"><div class="playback-heading"><div><div class="eyebrow">ORIGINAL / PLAYBACK</div><h2 id="playback-title">Your take</h2></div><button class="secondary" data-close-preview aria-label="Close recording preview">Close ✕</button></div><p id="playback-status" class="hint" role="status"></p><video id="playback-video" controls playsinline preload="metadata" hidden></video><audio id="playback-audio" controls preload="metadata" hidden></audio><p id="playback-hint" class="tiny"></p></dialog>
+</body></html>

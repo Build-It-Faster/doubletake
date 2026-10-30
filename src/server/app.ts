@@ -97,7 +97,7 @@ app.post('/api/logout', c => {
 app.get('/api/storage', async c => { admin(c); await storage(); return c.json({ configured: true }); });
 app.get('/api/rooms', c => {
   admin(c);
-  return c.json(db.query('SELECT r.id,r.name,r.created,r.take,r.recording,COALESCE(s.closed,0) closed FROM rooms r LEFT JOIN room_settings s ON s.room=r.id ORDER BY r.created DESC LIMIT 100').all());
+  return c.json(db.query(`SELECT r.id,r.name,r.created,r.take,r.recording,COALESCE(s.closed,0) closed,(SELECT COUNT(*) FROM recordings x WHERE x.room=r.id AND x.status NOT IN ('complete','empty')) pending_recordings,(SELECT COUNT(*) FROM recordings x WHERE x.room=r.id AND x.status='complete') complete_recordings FROM rooms r LEFT JOIN room_settings s ON s.room=r.id ORDER BY r.created DESC LIMIT 100`).all());
 });
 app.post('/api/rooms', async c => {
   admin(c);
@@ -172,7 +172,7 @@ app.get('/api/rooms/:room', c => {
   const room = roomById(c.req.param('room'));
   const participants = db.query("SELECT p.id,p.name,p.is_host,p.heartbeat,COALESCE(s.ready,0) ready,s.recording_take,s.detail FROM participants p LEFT JOIN participant_state s ON s.participant=p.id WHERE p.room=?").all(room.id);
   const recordings = db.query(`SELECT r.*,p.name,COALESCE((SELECT SUM(size) FROM chunks WHERE recording=r.id AND uploaded=1),0) bytes,(SELECT COUNT(*) FROM chunks WHERE recording=r.id AND uploaded=1) uploaded FROM recordings r JOIN participants p ON p.id=r.participant WHERE r.room=? ORDER BY r.started,r.kind`).all(room.id);
-  return c.json({ id: room.id, name: room.name, take: room.take, recording: !!room.recording, started: room.started, closed: !!roomSettings(room.id).closed, participants, recordings });
+  return c.json({ id: room.id, name: room.name, take: room.take, recording: !!room.recording, started: room.started, closed: !!roomSettings(room.id).closed, takes: db.query('SELECT take,started,stopped FROM takes WHERE room=? ORDER BY take DESC').all(room.id), participants, recordings });
 });
 app.post('/api/rooms/:room/heartbeat', async c => {
   const p = participant(c, c.req.param('room'));
@@ -344,4 +344,5 @@ app.get('/sw.js', c => { c.header('Cache-Control', 'no-cache'); return serveStat
 app.use('/mic-meter-worklet.js', serveStatic({ root: './dist' }));
 app.use('/pcm-worklet.js', serveStatic({ root: './dist' }));
 app.get('/', serveStatic({ path: './dist/index.html' }));
+app.get('/studio/:room/takes', serveStatic({ path: './dist/index.html' }));
 app.get('/studio/:room', serveStatic({ path: './dist/index.html' }));

@@ -10,8 +10,8 @@ async function login(page: Page) {
 async function create(page: Page, title: string) {
   await login(page);
   await page.getByLabel('Session name').fill(title);
-  await page.getByRole('button', { name: 'Create studio' }).click();
-  await expect(page.getByRole('heading', { name: 'Find your frame.' })).toBeVisible();
+  await page.getByRole('button', { name: 'Create session' }).click();
+  await expect(page.getByRole('heading', { name: 'Ready to join?' })).toBeVisible();
   return new URL(page.url()).pathname.split('/').pop()!;
 }
 async function join(page: Page, name: string) {
@@ -40,6 +40,11 @@ test('two people record, survive an offline guest, and download separate tracks'
   await expect(page.locator('#record-state')).toContainText('Recording on this device', { timeout: 15000 });
   await expect(guest.locator('#record-state')).toContainText('Recording on this device', { timeout: 15000 });
   console.log('Both local recorders active');
+  await page.getByRole('tab', { name: /^Takes/ }).click();
+  await expect(page.locator('#device-status-label')).toContainText('Recording locally');
+  await expect(page.locator('#studio-screen')).not.toBeVisible();
+  await page.getByRole('tab', { name: 'Studio', exact: true }).click();
+  await expect(page.locator('#record-state')).toContainText('Recording on this device');
   await page.waitForTimeout(5500);
   console.log('Taking guest offline');
   await guestContext.setOffline(true);
@@ -55,6 +60,9 @@ test('two people record, survive an offline guest, and download separate tracks'
   await expect(guest.locator('#record-state')).toContainText('Recording on this device');
   await guestContext.setOffline(false);
   await expect(guest.locator('#record-state')).toContainText('Ready when you are', { timeout: 15000 });
+  await page.getByRole('tab', { name: /^Takes/ }).click();
+  await expect(page.locator('#tracks .take-group')).toHaveCount(1);
+  await expect(page.locator('#tracks .take-person')).toHaveCount(2);
   await expect(page.locator('#tracks .track-row')).toHaveCount(4, { timeout: 60000 });
   await expect(page.locator('#tracks .track-status.complete')).toHaveCount(4, { timeout: 90000 });
   const manifest = await (await page.request.get(`/api/rooms/${room}/manifest`)).json();
@@ -75,23 +83,27 @@ test('two people record, survive an offline guest, and download separate tracks'
     const { writeFileSync } = await import('node:fs');
     writeFileSync(`work/e2e-media/${rec.id}.${rec.kind === 'pcm' ? 'wav' : 'webm'}`, bytes);
   }
-  await expect(page.locator('#upload-percent')).toHaveText('100%');
+  await expect(page.locator('#upload-percent')).toHaveText('100% uploaded');
   const hostParticipant = manifest.participants.find((p: any) => p.name === 'Host');
   const localVideo = manifest.recordings.find((r: any) => r.kind === 'av' && r.participant === hostParticipant.id);
   await page.context().setOffline(true);
-  await page.locator(`[data-local-preview="${localVideo.id}"]`).click();
+  await page.locator(`[data-play="${localVideo.id}"]`).click();
   await expect(page.locator('#playback-status')).toContainText('Playing from this device');
   await page.locator('#playback-video').evaluate(async (element: HTMLVideoElement) => { await element.play(); });
   await expect.poll(() => page.locator('#playback-video').evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(0);
   await page.getByRole('button', { name: 'Close recording preview' }).click();
   await expect(page.locator('#recording-playback')).not.toBeVisible();
   await page.context().setOffline(false);
+  await page.locator(`[data-asset-options="${localVideo.id}"] > summary`).click();
   await page.locator(`[data-bucket-preview="${localVideo.id}"]`).click();
   await expect(page.locator('#playback-status')).toContainText('Uploaded original', { timeout: 30000 });
   await page.locator('#playback-video').evaluate(async (element: HTMLVideoElement) => { await element.play(); });
   await expect.poll(() => page.locator('#playback-video').evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(0);
   await page.getByRole('button', { name: 'Close recording preview' }).click();
   mkdirSync('outputs', { recursive: true });
+  await page.locator(`[data-asset-options="${localVideo.id}"] > summary`).click();
+  await page.screenshot({ path: 'outputs/takes.png', fullPage: true });
+  await page.getByRole('tab', { name: 'Studio', exact: true }).click();
   await page.screenshot({ path: 'outputs/studio.png', fullPage: true });
   await guestContext.close();
 });
@@ -111,6 +123,7 @@ test('reload recovers interrupted local chunks and a new segment can record the 
   console.log('Stopping host take');
   await page.getByRole('button', { name: 'Stop recording', exact: true }).click();
   console.log('Host stop command sent');
+  await page.getByRole('tab', { name: /^Takes/ }).click();
   await expect(page.locator('#tracks .track-status.complete')).toHaveCount(4, { timeout: 90000 });
   const manifest = await (await page.request.get(`/api/rooms/${room}/manifest`)).json();
   expect(manifest.recordings.filter((r: any) => r.interrupted)).toHaveLength(2);
@@ -147,16 +160,19 @@ test('audio-only preview, paused uploads, offline reload and a closed studio pre
   await page.getByRole('button', { name: 'Start recording', exact: true }).click();
   await expect(page.locator('#record-state')).toContainText('Recording on this device');
   await expect(page.locator('#recovery-list .recovery-row')).toHaveCount(2);
+  await page.locator('#device-status > summary').click();
   await page.getByRole('button', { name: 'Pause uploads', exact: true }).click();
   await expect(page.locator('#upload-transport')).toHaveText('Paused');
+  await page.locator('#device-status > summary').click();
   await page.waitForTimeout(4000);
   await page.evaluate(async () => { await navigator.serviceWorker.ready; });
   await page.context().setOffline(true);
   await page.getByRole('button', { name: 'Stop my recording', exact: true }).click();
   await expect(page.locator('#record-state')).toContainText('Local recorder stopped');
-  await expect.poll(async () => Number((await page.locator('#upload-percent').textContent())!.replace('%', ''))).toBeLessThan(100);
+  await expect.poll(async () => Number.parseInt((await page.locator('#upload-percent').textContent())!)).toBeLessThan(100);
   await expect(page.locator('#upload-detail')).toContainText('buffered');
-  await page.locator('[data-local-preview]').last().click();
+  await page.locator('#device-status > summary').click();
+  await page.locator('#recovery-list [data-local-preview]').last().click();
   await expect(page.locator('#playback-status')).toContainText('Playing from this device');
   await page.locator('#playback-audio').evaluate(async (element: HTMLAudioElement) => { await element.play(); });
   await expect.poll(() => page.locator('#playback-audio').evaluate((element: HTMLAudioElement) => element.currentTime)).toBeGreaterThan(0);
@@ -164,6 +180,7 @@ test('audio-only preview, paused uploads, offline reload and a closed studio pre
   await page.reload();
   await expect(page.locator('#greenroom')).toBeVisible();
   await expect(page.locator('#recovery-list .recovery-row')).toHaveCount(2);
+  await page.locator('#device-status > summary').click();
   await expect(page.getByRole('button', { name: 'Resume uploads', exact: true })).toBeVisible();
   // Close the room while bytes are offline: admission closes but recovery upload remains authorized.
   await page.context().setOffline(false);
@@ -185,8 +202,18 @@ test('audio-only preview, paused uploads, offline reload and a closed studio pre
       (window as any).__localSave = { size: bytes.byteLength, riff: new TextDecoder().decode(bytes.slice(0, 4)), payload: new DataView(bytes).getUint32(40, true) };
     }, abort: async () => {} }) }) });
   });
-  await page.locator(`[data-local="${pcm.id}"]`).click();
+  await page.locator(`#recovery-list [data-local="${pcm.id}"]`).click();
   await expect.poll(() => page.evaluate(() => (window as any).__localSave)).toEqual({ size: pcm.audio.samples * 2 + 44, riff: 'RIFF', payload: pcm.audio.samples * 2 });
+  await page.context().setOffline(true);
+  await page.goto(`/studio/${room}/takes`);
+  await expect(page.locator('#takes-screen')).toBeVisible();
+  await expect(page.locator('#tracks .take-group')).toHaveCount(1);
+  await expect(page.locator('#tracks .take-person')).toHaveCount(1);
+  await page.locator(`[data-play="${pcm.id}"]`).click();
+  await expect(page.locator('#playback-status')).toContainText('Playing from this device');
+  await page.getByRole('button', { name: 'Close recording preview' }).click();
+  expect(await page.evaluate(() => (window as any).__captureRequests)).toBe(0);
+  await page.context().setOffline(false);
 });
 
 test('embedded mic gain measures headroom and ceiling hits on the selected stream', async ({ page }) => {
@@ -221,4 +248,31 @@ test('embedded mic gain measures headroom and ceiling hits on the selected strea
   await expect(page.locator('[data-mic-hits]').first()).toHaveText('0');
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+});
+
+
+test('Takes opens directly without joining the call or requesting devices', async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as any).__captureRequests = 0;
+    const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async constraints => { (window as any).__captureRequests++; return capture(constraints); };
+  });
+  const room = await create(page, 'Review verification · no devices');
+  await page.goto(`/studio/${room}/takes`);
+  await expect(page.getByRole('tab', { name: /^Takes/ })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#takes-screen')).toBeVisible();
+  await expect(page.locator('#studio-screen')).not.toBeVisible();
+  await expect(page.locator('#tracks')).toContainText('No takes yet');
+  expect(await page.evaluate(() => (window as any).__captureRequests)).toBe(0);
+  await expect(page.locator('#device-status-label')).toHaveText('This device is ready');
+  await page.getByRole('tab', { name: 'Studio', exact: true }).click();
+  await expect(page.locator('#greenroom')).toBeVisible();
+  await page.goBack();
+  await expect(page.locator('#takes-screen')).toBeVisible();
+  await page.getByRole('tab', { name: /^Takes/ }).focus();
+  await page.keyboard.press('Home');
+  await expect(page.locator('#studio-screen')).toBeVisible();
+  await page.keyboard.press('End');
+  await expect(page.locator('#takes-screen')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__captureRequests)).toBe(0);
 });
