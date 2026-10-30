@@ -1,0 +1,29 @@
+{
+  "name": "doubletake",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun run build && bun --watch src/server/index.ts",
+    "start": "bun src/server/index.ts",
+    "build": "bun scripts/build.ts",
+    "check": "tsc --noEmit",
+    "test": "bun test tests/unit",
+    "test:e2e": "bun run build && bunx playwright test",
+    "storage:check": "bun scripts/storage-check.ts",
+    "storage:cors": "bun scripts/storage-cors.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "latest",
+    "@aws-sdk/s3-request-presigner": "latest",
+    "hono": "latest",
+    "idb": "latest",
+    "livekit-client": "latest",
+    "livekit-server-sdk": "latest",
+    "zod": "latest"
+  },
+  "devDependencies": {
+    "@playwright/test": "latest",
+    "@types/bun": "latest",
+    "typescript": "latest"
+  }
+}

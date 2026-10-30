@@ -1,0 +1,30 @@
+# Production application. Set LiveKit Cloud credentials or a separately hosted LiveKit server in .env.
+services:
+  studio:
+    build: .
+    init: true
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      FFMPEG_BIN: ffmpeg
+      DATA_DIR: /app/data
+      BUCKET_CONFIG: /run/secrets/bucket.json
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - studio-data:/app/data
+    secrets:
+      - source: bucket
+        target: bucket.json
+        mode: 0444
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+secrets:
+  bucket:
+    file: ./bucket.json
+volumes:
+  studio-data:

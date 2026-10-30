@@ -1,0 +1,10 @@
+{
+  "CORSRules": [{
+    "ID": "doubletake-studio",
+    "AllowedOrigins": ["http://localhost:3000", "https://studio.example.com"],
+    "AllowedMethods": ["PUT", "GET", "HEAD"],
+    "AllowedHeaders": ["content-type", "x-amz-meta-sha256", "x-amz-*"],
+    "ExposeHeaders": ["ETag"],
+    "MaxAgeSeconds": 3600
+  }]
+}

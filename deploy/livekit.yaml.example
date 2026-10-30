@@ -1,0 +1,13 @@
+# Optional separately hosted LiveKit; use LiveKit Cloud for the smallest initial deployment.
+port: 7880
+bind_addresses:
+  - "0.0.0.0"
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50100
+  use_external_ip: true
+keys:
+  replace-api-key: replace-with-at-least-32-character-random-secret
+# Reverse proxy 7880 over HTTPS on call.example.com; set LIVEKIT_URL=wss://call.example.com.
+# Open TCP 7881 and UDP 50000-50100. For restrictive networks add TURN/TLS per LiveKit docs.
