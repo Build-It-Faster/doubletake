@@ -83,3 +83,42 @@
 }
 @media(max-width:760px){.session-state{font-size:10px}.room-row{flex-wrap:wrap}.room-info{min-width:160px}.room-row>.track-actions{margin-left:auto}.take-group{padding:18px}.take-person .track-row{gap:10px}.studio-heading{gap:14px}.studio-actions{max-width:none}.device-status>summary{padding:14px;gap:8px}.device-panel{padding:16px}.device-panel>.section-head{align-items:center}.device-panel>.section-head>.track-actions .secondary{padding:9px}.device-status{bottom:10px}}
 @media(max-width:500px){.page-heading h1{font-size:28px}.topbar{height:64px}.studio-heading h1{font-size:25px}.room-row>.session-state{width:100%;order:2}.room-row>.track-actions{order:3;width:100%;justify-content:flex-start;margin-left:0}.room-info h3{font-size:14px}.room-info p{font-size:12px}.take-person .track-row{display:grid;grid-template-columns:40px minmax(0,1fr)}.take-person .track-info{min-width:0}.take-person .track-status{display:block;grid-column:2}.take-person .track-actions{grid-column:2;justify-content:flex-start;margin-left:0}.device-status>summary{flex-wrap:wrap}.device-status-label{min-width:0}.device-percent{margin-left:auto}.device-disclosure{font-size:10px}.device-panel>.section-head{flex-wrap:wrap}.device-panel .track-info{min-width:170px}.session-menu>div{max-width:80vw}.take-heading{align-items:flex-start}.take-heading .session-state{max-width:50%;text-align:right}}
+
+/* Compact sessions retain one row, including actions, at phone widths. */
+.compact-label{display:none}
+.session-state.recording{color:var(--destructive)}
+.room-info h3{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:760px){
+  body{padding-bottom:calc(88px + env(safe-area-inset-bottom))}
+  main{padding:22px max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left))}
+  .topbar{height:56px;padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right))}
+  .brand{font-size:21px;gap:9px}.brand-icon{width:28px;height:28px}
+  .page-heading{margin-bottom:20px}.page-heading h1{font-size:25px}
+  .new-session{margin-bottom:24px}.new-session .input-row{flex-direction:row;gap:8px}
+  input:not([type=range]),select{font-size:16px;min-height:44px}
+  .new-session .primary{padding:10px 12px}
+  .room-row{flex-wrap:nowrap;gap:10px;min-height:56px;padding:6px 0}
+  .room-row .room-info{min-width:0;flex:1}
+  .room-info h3{font-size:13px;line-height:20px}.room-info p{display:none}
+  .room-row>.session-state{width:auto;order:0;flex-shrink:0;font-size:9px}
+  .room-row>.track-actions{order:0;width:auto;min-width:0;margin-left:0;flex-wrap:nowrap;justify-content:flex-end;gap:4px}
+  .room-row .secondary{min-height:44px;padding:8px 10px}
+  .room-row .text-button{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;padding:0 4px}
+  .room-row .wide-label{display:none}.room-row .compact-label{display:inline}
+  .studio-heading{gap:10px}.studio-heading h1{font-size:24px;overflow-wrap:anywhere}
+  .studio-actions{gap:10px;flex-wrap:wrap}.studio-actions .secondary{min-height:44px;padding:10px 12px}
+  .session-menu>summary,.asset-options>summary{min-height:44px;display:flex;align-items:center}
+  .session-tabs{margin-bottom:16px;gap:24px}.session-tabs [role=tab]{padding-bottom:12px}
+  .panel{padding:16px}.panel>h2{margin-top:0}.join-fields{gap:4px}.preflight{gap:16px;margin-top:18px}
+  .preview-frame{min-height:0}.gain-panel{padding:12px}.gain-panel canvas{height:110px}
+  .gain-metrics{margin:12px 0}.gain-advice{margin:10px 0}
+  .join-footer{margin-top:16px;padding-top:12px}.join-footer .primary{min-height:48px}
+  .video-grid{min-height:160px}.video-tile{min-height:120px}.video-tile:only-child{min-height:0;aspect-ratio:16/9;max-height:42svh}
+  .stage-controls .secondary,.stage-controls .text-button{min-height:44px}
+  .take-group{padding:14px}.take-person{margin-top:16px}.take-person .secondary{min-height:44px}
+  .device-status{bottom:calc(8px + env(safe-area-inset-bottom));width:calc(100% - 16px)}
+  .device-status>summary{flex-wrap:nowrap;min-height:52px;padding:10px 12px;gap:8px}
+  #device-status-label{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .device-panel{max-height:65svh;overscroll-behavior:contain}
+  #recording-playback{max-height:88svh;padding:16px}.playback-heading .secondary{min-height:44px}
+}
