@@ -9,6 +9,8 @@ import { callCredentials, callConfigured } from './calls';
 import { config, secret, hash, equal } from './config';
 import { db, refreshStatus, type RoomRow, type ParticipantRow, type RecordingRow, type ChunkRow } from './db';
 import { objectKey, signPut, verifyObject, storage, putObject } from './storage';
+import { byteRange } from './range';
+import type { Context } from 'hono';
 import { recordingStream, exportJob, getJob } from './export';
 
 const id = z.uuid();
@@ -278,7 +280,7 @@ app.post('/api/rooms/:room/recordings/:recording/download', async c => {
   const rec = recording(c);
   if (!isAdmin(c)) { const p = participant(c, rec.room); if (!p.is_host && p.id !== rec.participant) fail('Only the host can download another participant’s originals', 403); }
   if (rec.status !== 'complete') fail('Wait for all recording chunks to upload', 409);
-  const { finalized } = z.object({ finalized: z.boolean().optional() }).parse(await c.req.json());
+  const { finalized, preview } = z.object({ finalized: z.boolean().optional(), preview: z.boolean().optional() }).parse(await c.req.json());
   if (finalized && rec.kind === 'av') {
     const job = exportJob(rec);
     return c.json({ job: { id: job.id, status: job.status, error: job.error } });
@@ -286,7 +288,7 @@ app.post('/api/rooms/:room/recordings/:recording/download', async c => {
   const ticket = secret();
   db.run('DELETE FROM downloads WHERE expires<?', [Date.now()]);
   db.run('INSERT INTO downloads VALUES(?,?,NULL,?)', [hash(ticket), rec.id, Date.now() + 300000]);
-  return c.json({ url: `/api/downloads/${ticket}` });
+  return c.json({ url: `/api/${preview ? 'previews' : 'downloads'}/${ticket}` });
 });
 app.get('/api/rooms/:room/exports/:job', c => {
   member(c, c.req.param('room'));
@@ -298,23 +300,34 @@ app.get('/api/rooms/:room/exports/:job', c => {
   db.run('INSERT INTO downloads VALUES(?,?,?,?)', [hash(ticket), job.recording, job.id, Date.now() + 300000]);
   return c.json({ status: job.status, url: `/api/downloads/${ticket}` });
 });
-app.get('/api/downloads/:ticket', c => {
-  const ticket = db.query<{ recording: string; export_id: string | null }, [string, number]>('SELECT * FROM downloads WHERE token=? AND expires>?').get(hash(c.req.param('ticket')), Date.now());
+function serveMedia(c: Context, inline: boolean) {
+  const ticket = db.query<{ recording: string; export_id: string | null }, [string, number]>('SELECT * FROM downloads WHERE token=? AND expires>?').get(hash(c.req.param('ticket') || ''), Date.now());
   if (!ticket) fail('Download link expired', 401);
   const rec = db.query<RecordingRow, [string]>('SELECT * FROM recordings WHERE id=?').get(ticket.recording)!;
   const extension = ticket.export_id ? 'mkv' : rec.kind === 'pcm' ? 'wav' : rec.mime.split('/')[1];
-  c.header('Content-Disposition', `attachment; filename="take-${rec.take}-${rec.participant.slice(0, 8)}-${rec.kind}.${extension}"`);
+  c.header('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="take-${rec.take}-${rec.participant.slice(0, 8)}-${rec.kind}.${extension}"`);
   c.header('Content-Type', rec.kind === 'pcm' ? 'audio/wav' : ticket.export_id ? 'video/x-matroska' : rec.mime);
+  let file: ReturnType<typeof Bun.file> | undefined;
+  const chunks = ticket.export_id ? [] : db.query<ChunkRow, [string]>('SELECT * FROM chunks WHERE recording=? ORDER BY seq').all(rec.id);
   if (ticket.export_id) {
     const job = getJob(ticket.export_id);
     if (!job?.path || job.status !== 'complete') fail('Export unavailable', 404);
-    return c.body(Bun.file(job.path).stream());
+    file = Bun.file(job.path);
   }
-  const chunks = db.query<ChunkRow, [string]>('SELECT * FROM chunks WHERE recording=? ORDER BY seq').all(rec.id);
-  const size = chunks.reduce((n, chunk) => n + chunk.size, 0) + (rec.kind === 'pcm' ? 44 : 0);
-  c.header('Content-Length', String(size));
-  return c.body(recordingStream(rec, chunks));
-});
+  const size = file ? file.size : chunks.reduce((n, chunk) => n + chunk.size, 0) + (rec.kind === 'pcm' ? 44 : 0);
+  c.header('Accept-Ranges', 'bytes');
+  const requested = c.req.header('Range');
+  const range = requested ? byteRange(requested, size) : undefined;
+  if (requested && !range) {
+    c.header('Content-Range', `bytes */${size}`);
+    return c.body(null, 416);
+  }
+  if (range) c.header('Content-Range', `bytes ${range.start}-${range.end}/${size}`);
+  c.header('Content-Length', String(range ? range.end - range.start + 1 : size));
+  return c.body(file ? (range ? file.slice(range.start, range.end + 1) : file).stream() : recordingStream(rec, chunks, range), range ? 206 : 200);
+}
+app.get('/api/downloads/:ticket', c => serveMedia(c, false));
+app.get('/api/previews/:ticket', c => serveMedia(c, true));
 app.get('/api/rooms/:room/manifest', c => {
   member(c, c.req.param('room'));
   const room = roomById(c.req.param('room'));
@@ -328,6 +341,7 @@ app.all('/api/*', c => c.json({ error: 'Not found' }, 404));
 app.use('/app.js', serveStatic({ root: './dist' }));
 app.use('/style.css', serveStatic({ root: './dist' }));
 app.get('/sw.js', c => { c.header('Cache-Control', 'no-cache'); return serveStatic({ path: './dist/sw.js' })(c, async () => {}); });
+app.use('/mic-meter-worklet.js', serveStatic({ root: './dist' }));
 app.use('/pcm-worklet.js', serveStatic({ root: './dist' }));
 app.get('/', serveStatic({ path: './dist/index.html' }));
 app.get('/studio/:room', serveStatic({ path: './dist/index.html' }));

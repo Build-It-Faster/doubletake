@@ -5,28 +5,36 @@ import { dataDir } from './config';
 import { readObject } from './storage';
 
 import { wavHeader } from './wav';
-export function recordingStream(recording: RecordingRow, chunks: ChunkRow[]) {
+export function recordingStream(recording: RecordingRow, chunks: ChunkRow[], range?: { start: number; end: number }) {
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  let index = 0;
-  let sentHeader = recording.kind !== 'pcm';
+  const pcmBytes = chunks.reduce((n, chunk) => n + chunk.size, 0);
+  const header = recording.kind === 'pcm' ? wavHeader(pcmBytes, recording.sample_rate!) : undefined;
+  const start = range?.start ?? 0, end = range?.end ?? pcmBytes + (header?.length || 0) - 1;
+  let position = header?.length || 0;
+  const selected = chunks.flatMap(chunk => {
+    const offset = position; position += chunk.size;
+    return position > start && offset <= end ? [{ key: chunk.object_key, start: Math.max(0, start - offset), end: Math.min(chunk.size - 1, end - offset), size: chunk.size }] : [];
+  });
+  let index = 0, sentHeader = !header || start >= header.length;
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
         if (!sentHeader) {
           sentHeader = true;
-          controller.enqueue(wavHeader(chunks.reduce((n, c) => n + c.size, 0), recording.sample_rate!));
+          controller.enqueue(header!.slice(start, Math.min(header!.length, end + 1)));
           return;
         }
         while (true) {
           if (!reader) {
-            if (index === chunks.length) { controller.close(); return; }
-            reader = (await readObject(chunks[index++].object_key)).getReader();
+            if (index === selected.length) { controller.close(); return; }
+            const chunk = selected[index++];
+            reader = (await readObject(chunk.key, chunk.start === 0 && chunk.end === chunk.size - 1 ? undefined : { start: chunk.start, end: chunk.end })).getReader();
           }
           const next = await reader.read();
           if (next.done) { reader.releaseLock(); reader = undefined; }
           else { controller.enqueue(next.value); return; }
         }
-      } catch { controller.error(new Error('Storage download failed. Retry the download.')); }
+      } catch { controller.error(new Error('Storage playback/download failed. Retry the recording.')); }
     },
     async cancel() { await reader?.cancel(); },
   });

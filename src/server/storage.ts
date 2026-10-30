@@ -54,9 +54,9 @@ export async function verifyObject(key: string, size: number, checksum: string) 
   const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
   return head.ContentLength === size && head.Metadata?.sha256 === checksum;
 }
-export async function readObject(key: string) {
+export async function readObject(key: string, range?: { start: number; end: number }) {
   const { client, bucket } = await storage();
-  const object = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+  const object = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key, ...(range ? { Range: `bytes=${range.start}-${range.end}` } : {}) }));
   if (!object.Body) throw new Error('Empty storage response');
   return object.Body.transformToWebStream();
 }

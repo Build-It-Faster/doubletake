@@ -12,7 +12,7 @@ mock.module('../../src/server/storage', () => ({
   signPut: async (key: string) => `https://storage.invalid/${key}`,
   verifyObject: async (key: string, size: number, checksum: string) => { const o = objects.get(key); return o?.size === size && o.checksum === checksum; },
   putObject: async (key: string, body: Uint8Array, checksum: string) => { objects.set(key, { size: body.length, checksum }); },
-  readObject: async () => new ReadableStream({ start(c) { c.enqueue(new Uint8Array([1, 2, 3, 4])); c.close(); } }),
+  readObject: async (_key: string, range?: { start: number; end: number }) => new ReadableStream({ start(c) { const bytes = new Uint8Array([1, 2, 3, 4]); c.enqueue(range ? bytes.slice(range.start, range.end + 1) : bytes); c.close(); } }),
 }));
 const { app } = await import('../../src/server/app');
 const { db } = await import('../../src/server/db');
@@ -94,6 +94,16 @@ describe('recording integrity', () => {
     const download = await app.request(`http://localhost:3000${link.url}`);
     expect(download.status).toBe(200); expect((await download.arrayBuffer()).byteLength).toBe(8);
     expect((await app.request('http://localhost:3000/api/downloads/unknown')).status).toBe(401);
+    expect((await request(`${base}/download`, { preview: true }, guest.headers)).status).toBe(403);
+    const preview = await (await request(`${base}/download`, { preview: true }, host.headers)).json() as any;
+    const partial = await app.request(`http://localhost:3000${preview.url}`, { headers: { Range: 'bytes=2-5' } });
+    expect(partial.status).toBe(206); expect(partial.headers.get('content-disposition')).toStartWith('inline;');
+    expect(partial.headers.get('content-range')).toBe('bytes 2-5/8'); expect(partial.headers.get('content-length')).toBe('4');
+    expect([...new Uint8Array(await partial.arrayBuffer())]).toEqual([3, 4, 1, 2]);
+    const suffix = await app.request(`http://localhost:3000${preview.url}`, { headers: { Range: 'bytes=-2' } });
+    expect([...new Uint8Array(await suffix.arrayBuffer())]).toEqual([3, 4]);
+    const invalid = await app.request(`http://localhost:3000${preview.url}`, { headers: { Range: 'bytes=999-' } });
+    expect(invalid.status).toBe(416); expect(invalid.headers.get('content-range')).toBe('bytes */8');
   });
   test('relay validates actual uploaded bytes, not only client metadata', async () => {
     const r = await room(), host = await join(r, true);
@@ -107,6 +117,13 @@ describe('recording integrity', () => {
     expect((await post(new Uint8Array([4, 3, 2, 1]))).status).toBe(409);
     expect((await post(bytes)).status).toBe(200);
     expect((await request(`${base}/chunks/0/confirm`, {}, host.headers)).status).toBe(200);
+    const source = db.query<any, [string]>('SELECT * FROM recordings WHERE id=?').get(rid)!;
+    await request(`${base}/finish`, { expected: 1, stopped: source.started + 100, interrupted: false }, host.headers);
+    const preview = await (await request(`${base}/download`, { preview: true }, host.headers)).json() as any;
+    const header = await app.request(`http://localhost:3000${preview.url}`, { headers: { Range: 'bytes=0-43' } });
+    const wav = Buffer.from(await header.arrayBuffer()); expect(wav.length).toBe(44); expect(wav.toString('ascii', 0, 4)).toBe('RIFF'); expect(wav.readUInt32LE(40)).toBe(4);
+    const crossing = await app.request(`http://localhost:3000${preview.url}`, { headers: { Range: 'bytes=42-46' } });
+    expect([...new Uint8Array(await crossing.arrayBuffer())]).toEqual([0, 0, 1, 2, 3]);
   });
   test('rejects invalid manifests and oversized request bodies', async () => {
     const r = await room(), host = await join(r, true);

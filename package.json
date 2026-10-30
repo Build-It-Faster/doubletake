@@ -27,7 +27,9 @@
   },
   "devDependencies": {
     "@playwright/test": "latest",
+    "@tailwindcss/cli": "^4.3.3",
     "@types/bun": "latest",
+    "tailwindcss": "^4.3.3",
     "typescript": "latest"
   }
 }

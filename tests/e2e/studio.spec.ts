@@ -75,6 +75,22 @@ test('two people record, survive an offline guest, and download separate tracks'
     const { writeFileSync } = await import('node:fs');
     writeFileSync(`work/e2e-media/${rec.id}.${rec.kind === 'pcm' ? 'wav' : 'webm'}`, bytes);
   }
+  await expect(page.locator('#upload-percent')).toHaveText('100%');
+  const hostParticipant = manifest.participants.find((p: any) => p.name === 'Host');
+  const localVideo = manifest.recordings.find((r: any) => r.kind === 'av' && r.participant === hostParticipant.id);
+  await page.context().setOffline(true);
+  await page.locator(`[data-local-preview="${localVideo.id}"]`).click();
+  await expect(page.locator('#playback-status')).toContainText('Playing from this device');
+  await page.locator('#playback-video').evaluate(async (element: HTMLVideoElement) => { await element.play(); });
+  await expect.poll(() => page.locator('#playback-video').evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(0);
+  await page.getByRole('button', { name: 'Close recording preview' }).click();
+  await expect(page.locator('#recording-playback')).not.toBeVisible();
+  await page.context().setOffline(false);
+  await page.locator(`[data-bucket-preview="${localVideo.id}"]`).click();
+  await expect(page.locator('#playback-status')).toContainText('Uploaded original', { timeout: 30000 });
+  await page.locator('#playback-video').evaluate(async (element: HTMLVideoElement) => { await element.play(); });
+  await expect.poll(() => page.locator('#playback-video').evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(0);
+  await page.getByRole('button', { name: 'Close recording preview' }).click();
   mkdirSync('outputs', { recursive: true });
   await page.screenshot({ path: 'outputs/studio.png', fullPage: true });
   await guestContext.close();
@@ -109,6 +125,11 @@ test('home and studio fit a mobile viewport without overflow', async ({ page }) 
 });
 
 test('audio-only preview, paused uploads, offline reload and a closed studio preserve originals', async ({ page }) => {
+  await page.addInitScript(() => {
+    const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    (window as any).__captureRequests = 0;
+    navigator.mediaDevices.getUserMedia = async constraints => { (window as any).__captureRequests++; return capture(constraints); };
+  });
   const room = await create(page, 'Capture verification · offline audio');
   // Solo mode isolates capture from the conferencing service in this scenario.
   await page.route(`**/api/rooms/${room}/call`, route => route.fulfill({ json: { provider: 'none' } }));
@@ -116,9 +137,12 @@ test('audio-only preview, paused uploads, offline reload and a closed studio pre
   await page.getByRole('button', { name: 'Check camera & microphone' }).click();
   await expect(page.locator('#preview-label')).toHaveText('Audio only');
   await expect(page.locator('#storage-detail')).toContainText('available');
+  await expect(page.locator('[data-mic-current]').first()).not.toHaveText('—');
+  await page.screenshot({ path: 'outputs/greenroom.png', fullPage: true });
   await page.getByLabel('Your name').fill('Audio host');
   await page.getByRole('button', { name: 'Enter studio' }).click();
   await expect(page.locator('#call-state')).toHaveText('SOLO MODE');
+  expect(await page.evaluate(() => (window as any).__captureRequests)).toBe(1);
   await expect(page.locator('#people')).toContainText('Ready');
   await page.getByRole('button', { name: 'Start recording', exact: true }).click();
   await expect(page.locator('#record-state')).toContainText('Recording on this device');
@@ -130,6 +154,13 @@ test('audio-only preview, paused uploads, offline reload and a closed studio pre
   await page.context().setOffline(true);
   await page.getByRole('button', { name: 'Stop my recording', exact: true }).click();
   await expect(page.locator('#record-state')).toContainText('Local recorder stopped');
+  await expect.poll(async () => Number((await page.locator('#upload-percent').textContent())!.replace('%', ''))).toBeLessThan(100);
+  await expect(page.locator('#upload-detail')).toContainText('buffered');
+  await page.locator('[data-local-preview]').last().click();
+  await expect(page.locator('#playback-status')).toContainText('Playing from this device');
+  await page.locator('#playback-audio').evaluate(async (element: HTMLAudioElement) => { await element.play(); });
+  await expect.poll(() => page.locator('#playback-audio').evaluate((element: HTMLAudioElement) => element.currentTime)).toBeGreaterThan(0);
+  await page.getByRole('button', { name: 'Close recording preview' }).click();
   await page.reload();
   await expect(page.locator('#greenroom')).toBeVisible();
   await expect(page.locator('#recovery-list .recovery-row')).toHaveCount(2);
@@ -156,4 +187,38 @@ test('audio-only preview, paused uploads, offline reload and a closed studio pre
   });
   await page.locator(`[data-local="${pcm.id}"]`).click();
   await expect.poll(() => page.evaluate(() => (window as any).__localSave)).toEqual({ size: pcm.audio.samples * 2 + 44, riff: 'RIFF', payload: pcm.audio.samples * 2 });
+});
+
+test('embedded mic gain measures headroom and ceiling hits on the selected stream', async ({ page }) => {
+  // A deterministic browser-generated tone exercises the full worklet/UI path.
+  await page.addInitScript(() => {
+    const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async constraints => {
+      const stream = await capture(constraints);
+      const context = new AudioContext({ sampleRate: 48000 });
+      const oscillator = context.createOscillator(), gain = context.createGain(), destination = context.createMediaStreamDestination();
+      oscillator.frequency.value = 440; gain.gain.value = 0.35;
+      oscillator.connect(gain).connect(destination); oscillator.start(); await context.resume();
+      stream.getAudioTracks().forEach(track => { stream.removeTrack(track); track.stop(); });
+      stream.addTrack(destination.stream.getAudioTracks()[0]);
+      (window as any).__testGain = gain;
+      return stream;
+    };
+  });
+  await create(page, 'Signal verification · mic gain');
+  await page.getByLabel('Camera', { exact: true }).selectOption('none');
+  await page.getByRole('button', { name: 'Check camera & microphone' }).click();
+  await expect(page.locator('[data-mic-advice]').first()).toHaveText('In the target range');
+  await expect.poll(() => page.locator('[data-mic-current]').first().textContent()).toMatch(/^−9\.\d$/);
+  await page.screenshot({ path: 'outputs/mic-gain.png', fullPage: true });
+  await page.evaluate(() => { (window as any).__testGain.gain.value = 1.05; });
+  await expect(page.locator('[data-mic-advice]').first()).toHaveText('Digital ceiling reached');
+  await expect.poll(async () => Number(await page.locator('[data-mic-hits]').first().textContent())).toBeGreaterThan(0);
+  await page.evaluate(() => { (window as any).__testGain.gain.value = 0.05; });
+  await page.waitForTimeout(150);
+  await page.locator('[data-mic-reset]').first().click();
+  await expect(page.locator('[data-mic-advice]').first()).toHaveText('Peak is below target');
+  await expect(page.locator('[data-mic-hits]').first()).toHaveText('0');
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
 });

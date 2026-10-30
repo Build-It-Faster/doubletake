@@ -31,13 +31,20 @@ export async function saveLocalRecording(recording: LocalRecording) {
     } catch (error) { await writer.abort().catch(() => {}); throw error; }
     return;
   }
-  const parts: BlobPart[] = header ? [header] : [];
-  for (const key of keys) {
-    const chunk = await db.get('chunks', key);
-    if (!chunk) throw new Error('A local chunk is missing. Download the uploaded original instead.');
-    parts.push(chunk.blob);
-  }
-  const url = URL.createObjectURL(new Blob(parts, { type: recording.kind === 'pcm' ? 'audio/wav' : recording.mime }));
+  const url = URL.createObjectURL(await localRecordingBlob(recording));
   const link = document.createElement('a'); link.href = url; link.download = name; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+export async function localRecordingBlob(recording: LocalRecording) {
+  const db = await localDB;
+  const keys = await db.getAllKeysFromIndex('chunks', 'recording', recording.id);
+  if (keys.length !== recording.expected) throw new Error('Local recording has missing chunks. Try the uploaded original.');
+  const parts: BlobPart[] = recording.kind === 'pcm' ? [wavHeader(recording.bytes, recording.sampleRate!)] : [];
+  for (const key of keys) {
+    const chunk = await db.get('chunks', key);
+    if (!chunk) throw new Error('A local chunk is missing. Try the uploaded original.');
+    parts.push(chunk.blob);
+  }
+  return new Blob(parts, { type: recording.kind === 'pcm' ? 'audio/wav' : recording.mime });
 }

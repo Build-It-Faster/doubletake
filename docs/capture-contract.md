@@ -23,7 +23,7 @@ The manifest is a snapshot. Consume complete sources or poll until pending sourc
 
 ## Fetching media
 
-`POST /api/rooms/:room/recordings/:recording/download` with `{}` and host session/participant authorization returns a five-minute URL for a streamed original (`av`) or WAV (`pcm`). The response to `{ "finalized": true }` for A/V returns a remux job. Poll `/api/rooms/:room/exports/:job` for a download URL. FFmpeg remux preserves encoded media but gives it a different container; keep the original as the immutable source of record.
+`POST /api/rooms/:room/recordings/:recording/download` with `{}` and host session/participant authorization returns a five-minute URL for a streamed original (`av`) or WAV (`pcm`). Pass `{ "preview": true }` to request an inline original playback URL instead. Playback and downloads support a single HTTP byte range, including ranges spanning generated WAV headers and object boundaries. Byte ranges are fetched from the matching bucket objects rather than loading the entire take into memory. The response to `{ "finalized": true }` for A/V returns a remux job. Poll `/api/rooms/:room/exports/:job` for a download URL. FFmpeg remux preserves encoded media but gives it a different container; keep the original as the immutable source of record.
 
 A worker with bucket credentials can instead read object keys from the manifest, verify hashes, and assemble bytes itself. Do not persist signed URLs as asset identifiers. The app currently has no machine-to-machine editor API token: a separate editor's authentication integration is a future task. There is no anonymous manifest or bucket listing route.
 
