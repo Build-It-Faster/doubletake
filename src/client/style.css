@@ -122,3 +122,54 @@
   .device-panel{max-height:65svh;overscroll-behavior:contain}
   #recording-playback{max-height:88svh;padding:16px}.playback-heading .secondary{min-height:44px}
 }
+
+.notice{display:flex;align-items:flex-start;gap:12px}
+#notice-message{flex:1;min-width:0;overflow-wrap:anywhere}
+#notice-close{display:grid;place-items:center;flex-shrink:0;width:44px;height:44px;margin:-12px -12px -12px 0;border:0;background:transparent;color:inherit}
+.gain-analysis>summary{padding:8px 0}
+.gain-analysis:not([open])+.gain-advice{border-top:0}
+@media(max-width:760px){
+  html{scroll-padding-top:16px;scroll-padding-bottom:100px}
+  .text-button{min-height:44px;display:inline-flex;align-items:center}
+  .auth-gate{padding:16px}.auth-gate .input-row{gap:8px}.auth-gate .primary{min-height:48px}
+  .studio-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+  .recorder-panel{display:contents}
+  .recorder-main{grid-row:1;border:1px solid var(--border);border-radius:var(--radius);background:var(--card);padding:16px;display:grid;grid-template-columns:1fr auto;gap:8px 16px;align-items:center}
+  .recorder-main .record-state{grid-column:1;margin:0}
+  .recorder-main .timer{grid-column:2;grid-row:1 / span 2;font-size:36px;margin:0}
+  .recorder-main #take-label{grid-column:1;margin:0;font-size:11px;line-height:18px}
+  .recorder-main :is(button,#guest-control){grid-column:1 / -1;margin:0;min-height:44px}
+  .recorder-main #guest-control{min-height:0}
+  .studio-layout>.stage{grid-row:2}
+  .recorder-support{grid-row:3;border:1px solid var(--border);border-radius:var(--radius);background:var(--card);padding:16px}
+  .recorder-support .people-heading{border:0;padding-top:0;margin-top:0}
+  .person-row strong{overflow-wrap:anywhere;min-width:0}
+  .preflight-gain .gain-analysis>summary{min-height:44px;padding:12px 0}
+  .preflight-gain .gain-advice{margin-top:0;padding-top:4px}
+  .preflight-gain .tiny{margin-bottom:0}
+  .join-footer .hint{line-height:20px}
+  .session-menu>div{left:0;right:auto;max-width:calc(100vw - 40px)}
+  .session-menu>div button,.asset-options>div button{min-height:44px;width:100%}
+  .take-heading h3,.take-person h4{overflow-wrap:anywhere;min-width:0}
+  .take-person .track-status{overflow-wrap:anywhere;line-height:18px}
+  .take-person .track-info strong{overflow-wrap:anywhere}
+  .take-person .track-row{padding:12px 0}
+  .device-panel .section-head{gap:8px}
+  .device-panel .section-head>.track-actions{gap:6px;justify-content:flex-start}
+  .device-panel .section-head>.track-actions .secondary{min-height:44px;padding:10px}
+  .device-panel .recovery-row{display:grid;grid-template-columns:40px minmax(0,1fr);gap:8px 10px}
+  .device-panel .recovery-row .track-info{min-width:0}
+  .device-panel .recovery-row .track-actions{grid-column:2;justify-content:flex-start;margin:0;gap:8px}
+  .device-panel .storage-details>summary{min-height:44px}
+  .metric strong{overflow-wrap:anywhere;text-align:right;min-width:0}
+  .playback-heading h2{overflow-wrap:anywhere;font-size:17px}
+  #playback-status{line-height:20px}#playback-hint{line-height:18px}
+  .notice{top:calc(8px + env(safe-area-inset-top));padding:14px 16px;font-size:13px;line-height:20px}
+}
+.recorder-main>#local-stop{margin-top:8px;width:100%}
+@media(max-width:760px){
+  .join-fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px}
+  .join-fields>div:first-child{grid-column:1 / -1}
+  .preflight-gain .tiny{font-size:11px;line-height:18px}
+  .recorder-main>#local-stop{margin:0}
+}

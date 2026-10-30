@@ -15,9 +15,24 @@ const size = (bytes: number) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` 
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 function notice(message: string, good = false) {
   clearTimeout(noticeTimer);
-  $('notice').textContent = message; $('notice').classList.toggle('good', good); show('notice');
+  $('notice-message').textContent = message; $('notice').classList.toggle('good', good); show('notice');
   if (good) noticeTimer = setTimeout(() => show('notice', false), 6000);
 }
+$('notice-close').onclick = () => { clearTimeout(noticeTimer); show('notice', false); };
+$<HTMLDetailsElement>('preflight-gain-details').open = !matchMedia('(max-width:760px)').matches;
+// Native disclosures remain keyboard accessible; menus dismiss like menus on touch.
+document.addEventListener('click', event => {
+  const target = event.target as Node;
+  document.querySelectorAll<HTMLDetailsElement>('.session-menu[open],.asset-options[open]').forEach(menu => {
+    if (!menu.contains(target) || (target instanceof Element && target.closest('button'))) menu.open = false;
+  });
+});
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return;
+  document.querySelectorAll<HTMLDetailsElement>('.session-menu[open],.asset-options[open]').forEach(menu => {
+    menu.open = false; menu.querySelector('summary')?.focus();
+  });
+});
 const error = (e: unknown) => notice(e instanceof Error ? e.message : String(e));
 const input = (id: string) => ($<HTMLInputElement>(id)).value;
 const roomId = location.pathname.match(/^\/studio\/([a-f0-9-]+)(?:\/takes)?$/)?.[1];
@@ -541,4 +556,4 @@ if (navigator.locks) {
     await boot().catch(error);
     await new Promise<void>(() => {});
   });
-} else notice('This POC needs browser Web Locks for safe local recovery. Use current desktop Chrome or Edge.');
+} else notice(!window.isSecureContext ? 'Open this studio over trusted HTTPS (or localhost). Browser recording and local recovery need a secure connection.' : 'This browser does not support Web Locks, which protect local recordings. Use a current Chrome or Edge browser.');
