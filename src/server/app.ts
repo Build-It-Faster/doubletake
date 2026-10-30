@@ -41,7 +41,7 @@ app.use('*', async (c, next) => {
   if (c.req.path.startsWith('/api')) c.header('Cache-Control', 'no-store');
   if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method)) {
     const origin = c.req.header('Origin');
-    if (origin && origin !== config.origin) return c.json({ error: 'Origin not allowed' }, 403);
+    if (origin && origin !== config.origin && !config.allowedOrigins.includes(origin)) return c.json({ error: 'Origin not allowed' }, 403);
     if (!c.req.path.endsWith('/proxy') && Number(c.req.header('content-length') || 0) > 32 * 1024) return c.json({ error: 'Request too large' }, 413);
   }
   await next();

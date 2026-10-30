@@ -6,6 +6,7 @@ export const config = {
   port: Number(process.env.PORT || 3000),
   host: process.env.HOST || '127.0.0.1',
   origin: process.env.APP_ORIGIN || 'http://localhost:3000',
+  allowedOrigins: (process.env.APP_ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean),
   hostPassword: process.env.HOST_PASSWORD || '',
   livekitUrl: process.env.LIVEKIT_URL || 'ws://localhost:7880',
   livekitKey: process.env.LIVEKIT_API_KEY || 'devkey',
@@ -28,6 +29,10 @@ export function equal(a: string, b: string) { return timingSafeEqual(Buffer.from
 export function validateConfig() {
   const origin = new URL(config.origin);
   if (origin.origin !== config.origin || !['http:', 'https:'].includes(origin.protocol)) throw new Error('APP_ORIGIN must be an HTTP(S) origin without a trailing slash or path.');
+  for (const value of config.allowedOrigins) {
+    const extra = new URL(value);
+    if (extra.origin !== value || !['http:', 'https:'].includes(extra.protocol)) throw new Error('APP_ALLOWED_ORIGINS must contain exact HTTP(S) origins without paths or trailing slashes.');
+  }
   if (!['livekit', 'realtimekit', 'none'].includes(config.callProvider)) throw new Error('CALL_PROVIDER must be livekit, realtimekit, or none.');
   const googleFields = [config.googleClientId, config.googleClientSecret, config.hostEmails.length];
   if (googleFields.some(Boolean) && !googleFields.every(Boolean)) throw new Error('Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and HOST_EMAILS together.');

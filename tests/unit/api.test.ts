@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 process.env.DATA_DIR = `./work/test-${crypto.randomUUID()}`;
 process.env.HOST_PASSWORD = 'unit-test-password';
 process.env.APP_ORIGIN = 'http://localhost:3000';
+process.env.APP_ALLOWED_ORIGINS = 'http://localhost:49152';
 mkdirSync(process.env.DATA_DIR, { recursive: true });
 const objects = new Map<string, { size: number; checksum: string }>();
 mock.module('../../src/server/storage', () => ({
@@ -40,6 +41,11 @@ describe('studio authorization', () => {
     expect((await request('/rooms')).status).toBe(401);
     expect((await request('/rooms', { name: 'Nope' }, { Cookie: cookie, Origin: 'https://other.invalid' })).status).toBe(403);
     expect((await request('/login', { password: 'wrong' })).status).toBe(401);
+  });
+  test('accepts exact configured preview origins and rejects other ports', async () => {
+    expect((await request('/rooms', { name: 'Preview origin test' }, { Cookie: cookie, Origin: 'http://localhost:49152' })).status).toBe(201);
+    expect((await request('/rooms', { name: 'Wrong port' }, { Cookie: cookie, Origin: 'http://localhost:49153' })).status).toBe(403);
+    expect((await request('/rooms', { name: 'Wrong host' }, { Cookie: cookie, Origin: 'https://localhost:49152.evil.invalid' })).status).toBe(403);
   });
   test('does not serve secrets or source code', async () => {
     for (const path of ['/bucket.json', '/.env', '/src/server/storage.ts', '/app.js.map']) expect((await app.request(`http://localhost:3000${path}`)).status).toBe(404);

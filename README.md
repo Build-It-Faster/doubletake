@@ -84,6 +84,8 @@ bun run storage:cors
 
 Uploads go directly browser → bucket using short-lived presigned PUTs. A network/CORS rejection can trigger authenticated browser → Hono → bucket relay for that page's lifetime. The relay hashes actual bytes. Direct confirmation checks size and client SHA-256 metadata via HEAD; it does **not** independently rehash the bucket object. Keep the bucket private. An editor requiring independent integrity verification should hash downloaded bytes against the manifest.
 
+For a forwarded app preview on another origin, add its exact URL to `APP_ALLOWED_ORIGINS` (comma separated) and restart the backend. `APP_ORIGIN` remains the canonical Google callback origin. Additional allowed app origins still need their own bucket CORS rule to upload directly; the server relay remains available.
+
 CORS currently allows `http://localhost:3000`. Add the exact production origin using `deploy/bucket-cors.json`; ports define different origins, so `http://localhost:51734` is separate. Native B2 CORS must cover S3 operations (`s3_put`, `s3_get`, `s3_head`). Runtime keys do not need bucket administration permission.
 
 ## Recording and recovery
