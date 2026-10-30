@@ -107,3 +107,53 @@ test('home and studio fit a mobile viewport without overflow', async ({ page }) 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   await page.screenshot({ path: 'outputs/home-mobile.png', fullPage: true });
 });
+
+test('audio-only preview, paused uploads, offline reload and a closed studio preserve originals', async ({ page }) => {
+  const room = await create(page, 'Capture verification · offline audio');
+  // Solo mode isolates capture from the conferencing service in this scenario.
+  await page.route(`**/api/rooms/${room}/call`, route => route.fulfill({ json: { provider: 'none' } }));
+  await page.getByLabel('Camera', { exact: true }).selectOption('none');
+  await page.getByRole('button', { name: 'Check camera & microphone' }).click();
+  await expect(page.locator('#preview-label')).toHaveText('Audio only');
+  await expect(page.locator('#storage-detail')).toContainText('available');
+  await page.getByLabel('Your name').fill('Audio host');
+  await page.getByRole('button', { name: 'Enter studio' }).click();
+  await expect(page.locator('#call-state')).toHaveText('SOLO MODE');
+  await expect(page.locator('#people')).toContainText('Ready');
+  await page.getByRole('button', { name: 'Start recording', exact: true }).click();
+  await expect(page.locator('#record-state')).toContainText('Recording on this device');
+  await expect(page.locator('#recovery-list .recovery-row')).toHaveCount(2);
+  await page.getByRole('button', { name: 'Pause uploads', exact: true }).click();
+  await expect(page.locator('#upload-transport')).toHaveText('Paused');
+  await page.waitForTimeout(4000);
+  await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+  await page.context().setOffline(true);
+  await page.getByRole('button', { name: 'Stop my recording', exact: true }).click();
+  await expect(page.locator('#record-state')).toContainText('Local recorder stopped');
+  await page.reload();
+  await expect(page.locator('#greenroom')).toBeVisible();
+  await expect(page.locator('#recovery-list .recovery-row')).toHaveCount(2);
+  await expect(page.getByRole('button', { name: 'Resume uploads', exact: true })).toBeVisible();
+  // Close the room while bytes are offline: admission closes but recovery upload remains authorized.
+  await page.context().setOffline(false);
+  expect((await page.request.post(`/api/rooms/${room}/control`, { data: { action: 'stop' } })).ok()).toBeTruthy();
+  expect((await page.request.post(`/api/rooms/${room}/closed`, { data: { closed: true } })).ok()).toBeTruthy();
+  await page.getByRole('button', { name: 'Resume uploads', exact: true }).click();
+  await expect(page.locator('#recovery-list')).not.toContainText('upload pending', { timeout: 60000 });
+  const manifest = await (await page.request.get(`/api/rooms/${room}/manifest`)).json();
+  expect(manifest.version).toBe(2); expect(manifest.room.closed).toBe(true);
+  expect(manifest.recordings).toHaveLength(2);
+  expect(manifest.recordings.every((r: any) => r.status === 'complete' && r.mime.startsWith('audio/'))).toBeTruthy();
+  const pcm = manifest.recordings.find((r: any) => r.kind === 'pcm');
+  expect(pcm.audio.samples).toBeGreaterThan(48000 * 3);
+  // Exercise the streaming local-save path without a native OS file dialog.
+  await page.evaluate(() => {
+    const parts: BlobPart[] = [];
+    Object.defineProperty(window, 'showSaveFilePicker', { configurable: true, value: async () => ({ createWritable: async () => ({ write: async (part: BlobPart) => { parts.push(part); }, close: async () => {
+      const bytes = await new Blob(parts).arrayBuffer();
+      (window as any).__localSave = { size: bytes.byteLength, riff: new TextDecoder().decode(bytes.slice(0, 4)), payload: new DataView(bytes).getUint32(40, true) };
+    }, abort: async () => {} }) }) });
+  });
+  await page.locator(`[data-local="${pcm.id}"]`).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__localSave)).toEqual({ size: pcm.audio.samples * 2 + 44, riff: 'RIFF', payload: pcm.audio.samples * 2 });
+});

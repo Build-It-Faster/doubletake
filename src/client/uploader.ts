@@ -5,27 +5,32 @@ export class Uploader {
   private stopped = false;
   private timer?: ReturnType<typeof setTimeout>;
   private backoff = 2000;
+  paused = localStorage.getItem('doubletake-upload-paused') === 'true';
+  setPaused(paused: boolean) { this.paused = paused; localStorage.setItem('doubletake-upload-paused', String(paused)); this.changed(paused ? 'Uploads paused. Local capture continues; resume before leaving.' : undefined); if (!paused) void this.tick(); }
   private useProxy = false;
+  lastError = '';
   constructor(private changed: (message?: string) => void) {}
   get transport() { return this.useProxy ? 'Server relay' : 'Direct to bucket'; }
   start() { this.stopped = false; void this.tick(); }
   stop() { this.stopped = true; clearTimeout(this.timer); }
   async tick() {
-    if (this.running || this.stopped) return;
+    if (this.running || this.stopped || this.paused) return;
     clearTimeout(this.timer);
     this.running = true;
     try {
+      if (!navigator.onLine) throw new Error('Waiting for a network connection.');
       const db = await localDB;
       let firstError: unknown;
       for (const rec of await db.getAll('recordings')) {
-        if (rec.synced || !rec.expected) continue;
+        if (rec.synced || (!rec.expected && rec.stopped === null)) continue;
         try { await this.uploadRecording(rec); } catch (error) { firstError ??= error; }
       }
       if (firstError) throw firstError;
-      this.backoff = 2000;
+      this.backoff = 2000; this.lastError = '';
       this.changed();
     } catch (error) {
-      this.changed(`Upload paused; retrying automatically. ${error instanceof Error ? error.message : ''}`);
+      this.lastError = `Upload paused; retrying automatically. ${error instanceof Error ? error.message : ''}`;
+      this.changed(this.lastError);
       this.backoff = Math.min(30000, this.backoff * 2);
     } finally {
       this.running = false;
@@ -39,7 +44,9 @@ export class Uploader {
     const db = await localDB;
     // Read blobs one at a time; a multi-hour take must not be loaded into memory.
     const keys = await db.getAllKeysFromIndex('chunks', 'recording', rec.id);
+    let processed = 0;
     for (const key of keys) {
+      if (this.paused || this.stopped || processed >= 4) break;
       const chunk = await db.get('chunks', key);
       if (!chunk || chunk.uploaded) continue;
       const bytes = await chunk.blob.arrayBuffer();
@@ -66,6 +73,7 @@ export class Uploader {
         }
         await api(`${base}/${rec.id}/chunks/${chunk.seq}/confirm`, { ...opts, body: {} });
       }
+      processed++;
       // Serialize with recorder writes; never overwrite its expected-count updates.
       const tx = db.transaction(['chunks', 'recordings'], 'readwrite');
       const current = await tx.objectStore('chunks').get(key);
@@ -78,9 +86,11 @@ export class Uploader {
       this.changed();
     }
     const latest = (await db.get('recordings', rec.id))!;
-    if (latest.stopped !== null && latest.expected > 0) {
-      const remaining = await db.getAllFromIndex('chunks', 'recording', rec.id);
-      if (remaining.every(c => c.uploaded) && remaining.length === latest.expected) {
+    if (latest.stopped !== null) {
+      const remaining = await db.getAllKeysFromIndex('chunks', 'recording', rec.id);
+      let allUploaded = remaining.length === latest.expected;
+      for (const key of remaining) { if (!(await db.get('chunks', key))?.uploaded) { allUploaded = false; break; } }
+      if (allUploaded) {
         await api(`${base}/${rec.id}/finish`, { ...opts, body: { expected: latest.expected, stopped: latest.stopped, interrupted: latest.interrupted } });
         await updateRecording(rec.id, { synced: true });
       }

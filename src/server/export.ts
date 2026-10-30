@@ -46,7 +46,7 @@ export function exportJob(recording: RecordingRow) {
     const input = join(folder, 'input.webm');
     try {
       db.run("UPDATE exports SET status='processing' WHERE id=?", [id]);
-      await mkdir(folder, { recursive: true });
+      await mkdir(folder, { recursive: true, mode: 0o700 });
       const chunks = db.query<ChunkRow, [string]>('SELECT * FROM chunks WHERE recording=? ORDER BY seq').all(recording.id);
       const reader = recordingStream(recording, chunks).getReader();
       const writer = Bun.file(input).writer();

@@ -1,4 +1,4 @@
-# Production application. Set LiveKit Cloud credentials or a separately hosted LiveKit server in .env.
+# Production application. Configure RealtimeKit or a public LiveKit service in .env.
 services:
   studio:
     build: .

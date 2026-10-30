@@ -1,28 +1,67 @@
-# Doubletake
+# Doubletake Capture
 
-A minimal, local-first remote recording studio you can run on one VPS.
+A private remote recording studio for one host and up to three guests. Each participant records original camera/microphone tracks on their own device. The call and upload transport can fail independently without stopping local capture.
 
-**Stack:** Bun, Hono, browser TypeScript, SQLite (`bun:sqlite`), LiveKit, IndexedDB (`idb`), S3-compatible storage, and optional FFmpeg. No React, Foldkit, Redis, queue service, or separate frontend server. The UI uses the LiveKit SDK directly; the recorder and uploader are separate modules.
+**Stack:** Bun + Hono + SQLite, browser TypeScript, IndexedDB, Cloudflare RealtimeKit or LiveKit, private S3-compatible storage (including Backblaze B2), and FFmpeg. One app process serves the UI and API. The existing UI stays small; Foldkit/React and a separate frontend server are unnecessary for this implementation.
+
+This application ends at verified uploaded originals and an editor handoff manifest. Transcription, audio enhancement, editing, and publishing belong in the future editor application.
 
 ## Run locally
 
 ```sh
 bun install --frozen-lockfile
 bun scripts/setup.ts
-# Read HOST_PASSWORD from the ignored .env file to sign in.
+# Read HOST_PASSWORD from the ignored .env file.
 docker compose -f compose.dev.yml up -d
 bun run dev
 ```
 
-Open **http://localhost:3000**. Sign in with `HOST_PASSWORD`, create a session, enter your name, and allow camera/microphone access. The host starts/stops each take. Use **Copy guest invite** to invite up to three guests. Each click generates a new invitation and invalidates older unused invitations; participants already joined keep their own credentials.
+Open **http://localhost:3000**, unlock the studio, and create a session. Check camera/microphone in the greenroom, enter, and copy a guest invite. Guests need no account. Every connected participant must report ready before the host starts a take. The people panel shows device errors, presence, and each participant's reported recording state.
 
-Two people testing on one computer need separate browser profiles (or a private window). A Web Lock intentionally permits only one active app tab per browser profile so a second tab cannot interfere with local capture/recovery. A same-origin safety-copy uploader works on the home page too. Localhost permissions do not apply to a plain HTTP LAN IP; use HTTPS when accessing from another device.
+Local development uses LiveKit on loopback. Set `CALL_PROVIDER=none` for solo capture, or configure RealtimeKit below. Failure to connect a call does not disable local recording or uploads. Two people testing on one computer need separate browser profiles/private contexts: a Web Lock permits only one recorder/uploader per profile and origin.
 
-The local LiveKit Docker configuration uses Linux host networking and loopback addresses. It is for local testing, not internet deployment. If LiveKit is unavailable, you can still test solo local recording and uploads. Use **Reconnect call** after starting LiveKit.
+The host starts/stops takes. **Stop my recording** works without a server connection. An offline guest cannot receive the host's stop until reconnecting. Use headphones: microphone capture requests echo cancellation, noise suppression, and automatic gain off. Mute/camera controls affect the call and local recording.
 
-## Storage
+## RealtimeKit
 
-Your existing `bucket.json` stays ignored by Git and Docker. It is read only by the server. Backblaze configuration:
+Create an app in the Cloudflare dashboard and a participant preset that allows camera/microphone publishing, subscribing, and joining without a waiting room. The dashboard's `group_call_participant` preset is usually the starting point; configure `REALTIMEKIT_PRESET` to match the actual preset name. Leave automatic recording, streaming, and AI services disabled unless you intentionally want those separate services.
+
+```dotenv
+CALL_PROVIDER=realtimekit
+CLOUDFLARE_ACCOUNT_ID=your-account-id
+REALTIMEKIT_APP_ID=your-app-id
+CLOUDFLARE_API_TOKEN=your-realtime-admin-api-token
+REALTIMEKIT_PRESET=group_call_participant
+```
+
+The backend creates one Cloudflare meeting per studio, persists that mapping in SQLite, and issues scoped participant tokens. Tokens are reused and refreshed near expiry. The management token never reaches the frontend. The browser publishes cloned local tracks to the call; the recorder keeps ownership of the original stream. LiveKit remains available with `CALL_PROVIDER=livekit` and the `LIVEKIT_*` settings.
+
+Pricing and API setup: [RealtimeKit quickstart](https://developers.cloudflare.com/realtime/realtimekit/quickstart/), [pricing](https://developers.cloudflare.com/realtime/realtimekit/platform/pricing/). Do not assume the old free-beta calculator describes current billing.
+
+## Google host authentication
+
+Create a Google OAuth **Web application** client. Add this exact authorized redirect URI, substituting your actual `APP_ORIGIN`:
+
+```text
+https://studio.example.com/api/auth/google/callback
+```
+
+For local Google testing, also register `http://localhost:3000/api/auth/google/callback`. If your consent screen is in testing, add the intended host accounts as test users.
+
+```dotenv
+GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=your-client-secret
+HOST_EMAILS=you@example.com,cohost@example.com
+HOST_PASSWORD=
+```
+
+All three Google settings are required together. `HOST_EMAILS` is an exact, case-insensitive allowlist of verified Google email addresses. Sign-in uses authorization code flow, PKCE, browser-bound single-use state, nonce verification, and Google's signed identity tokens. A successful login creates a 24-hour HttpOnly session. An empty `HOST_PASSWORD` disables password login; a configured password remains an alternative login method. All allowed hosts share this installation's studios.
+
+Guests join using a room capability in the URL fragment. Copying an invite rotates it; unused invites expire after 24 hours. Existing participant credentials remain valid for recovery. Closing a studio stops new guest admission and call-token issuance and blocks new takes; it preserves upload access. It does not forcibly disconnect an already-connected call. Hosts can reopen it. Treat host links and saved participant credentials as bearer credentials; protect them like invitation secrets.
+
+## Bucket storage
+
+`bucket.json` and `.env` are ignored by Git and Docker. Bucket credentials are read only by the backend. B2 configuration:
 
 ```json
 {
@@ -32,61 +71,62 @@ Your existing `bucket.json` stays ignored by Git and Docker. It is read only by 
 }
 ```
 
-B2 authorization discovers the S3 endpoint and region, resolves bucket IDs when the key permits it, and respects key prefix restrictions. Other stores can use the `S3_*` variables in `.env.example` instead.
+B2 authorization discovers the S3 endpoint/region, resolves permitted bucket IDs, and respects key prefix restrictions. Generic S3 settings are in `.env.example`.
 
 ```sh
+bun run doctor
 bun run storage:check
+# Administrator only, if CORS needs configuring:
 bun run storage:cors
 ```
 
-The first command creates one tiny uniquely named object under the application's `_checks/` prefix, tests presigned PUT, HEAD size/metadata, and an exact GET round-trip, then attempts to delete that object. It does not enumerate or change existing recordings.
+`doctor` checks environment consistency, SQLite integrity, authentication/call configuration, and bucket credential resolution. It does not make a real Google/RealtimeKit call. `storage:check` writes one uniquely named tiny object under the app's `_checks/` prefix, checks presigned PUT/HEAD/GET, and attempts to delete that test object. Neither command enumerates existing recordings.
 
-The second command adds a CORS rule for `APP_ORIGIN`, preserving unrelated rules. It requires bucket administration permission. Bucket CORS is configured for `http://localhost:3000` and a real Chromium direct upload has been verified. A bucket administrator can add the production origin using the equivalent rule in `deploy/bucket-cors.json`. Application credentials do not need permission to change CORS. A native B2 CORS rule must cover the S3 API operations (`s3_put`, `s3_get`, `s3_head`), not only native B2 uploads.
+Uploads go directly browser → bucket using short-lived presigned PUTs. A network/CORS rejection can trigger authenticated browser → Hono → bucket relay for that page's lifetime. The relay hashes actual bytes. Direct confirmation checks size and client SHA-256 metadata via HEAD; it does **not** independently rehash the bucket object. Keep the bucket private. An editor requiring independent integrity verification should hash downloaded bytes against the manifest.
 
-**Uploads prefer browser → bucket.** If the browser rejects a direct request because of CORS/network access, the uploader falls back to browser → authenticated Hono relay → bucket for that page's lifetime. The relay checks the actual SHA-256 bytes against the registered chunk. Direct upload confirmation checks the object's size and client-supplied SHA-256 metadata with HEAD; it does not independently recompute the stored object's checksum. HTTPS protects transport. Reload after fixing CORS to try direct uploads again.
+CORS currently allows `http://localhost:3000`. Add the exact production origin using `deploy/bucket-cors.json`; ports define different origins, so `http://localhost:51734` is separate. Native B2 CORS must cover S3 operations (`s3_put`, `s3_get`, `s3_head`). Runtime keys do not need bucket administration permission.
 
-Direct browser uploads now work from `http://localhost:3000`. The relay remains a fallback for origins without matching CORS rules or network failures and uses VPS bandwidth. Configure CORS for the exact production origin and verify browser PUTs when deploying. Different ports are different origins; a preview on `http://localhost:51734` is not covered by the localhost:3000 rule.
+## Recording and recovery
 
-## What happens during a take
+- Local A/V targets 1080p, 8 Mbps video, and 192 kbps audio via MediaRecorder. Actual dimensions/encoding depend on the device/browser. A separate AudioWorklet saves mono 16-bit PCM, requesting 48 kHz and retaining the actual sample rate. Downloads wrap PCM in WAV.
+- Every delivered chunk is saved to IndexedDB before upload. Large blobs split into ordered transport chunks of at most 8 MiB. The backend registers immutable source/chunk manifests, checks ownership, confirms bucket objects, and marks complete only after all contiguous chunks are confirmed.
+- Uploads retry with backoff. Each recording gets a bounded batch per pass so one long video does not monopolize all recovered uploads. **Pause uploads** can protect a constrained call uplink; the current upload may finish before pausing. Resume before leaving. Automatic bandwidth shaping is not implemented.
+- Camera/mic preview, level meters, storage checks, and screen wake locks help identify device trouble. Capture stops on disk-write failure, critically low free space, excessive write backlog, ended devices, recorder errors, or suspended audio. Wake locks depend on browser/platform support and do not guarantee background capture.
+- Losing internet does not stop an active recorder. Reload, tab closure, device sleep, and crashes can stop capture. On reopening, unfinished tracks become interrupted and upload resumes. Rejoining an active take creates a new segment.
+- After the service worker has installed, the cached capture shell and local safety copies can reopen offline. A first-ever visit and joining a session still require connectivity. The worker never caches API responses or signed URLs. Updates wait until existing app tabs close.
+- Saved local copies remain until you explicitly remove them after upload. Local saves stream to a chosen file when the browser supports the File System Access API; other browsers use a Blob download. Browser storage can be finite, evicted if persistence is denied, or cleared by the user. Private-context storage usually disappears when that context closes. Keep the same origin/profile for recovery.
+- Interrupted MediaRecorder video is not guaranteed playable. Separate PCM is less dependent on container finalization. Optional **Finalize MKV** performs a serial server-side FFmpeg remux without re-encoding. Empty startup failures are marked empty, never offered as successful downloads.
+- Timing uses scheduled starts and estimated server-clock offsets. It is approximate; sample-accurate cross-device alignment, long-session drift correction, and silence insertion are not implemented. The manifest includes takes, participants, segment offsets, PCM sample counts, and ordered object keys for later processing. See [the capture contract](docs/capture-contract.md).
 
-1. The host schedules a take two seconds ahead against server time. Participants estimate clock offset using the lowest-latency of five time requests.
-2. Each device captures its own camera and microphone. LiveKit publishes a separate clone at a lower bitrate for the conversation.
-3. `MediaRecorder` captures original local A/V at a target video bitrate of 8 Mbps, with roughly two-second blob delivery. Actual resolution/bitrate depend on the camera/browser. The UI shows actual capture dimensions.
-4. An AudioWorklet captures a separate mono 16-bit PCM track, requesting 48 kHz and storing the actual AudioContext sample rate. This becomes an uncompressed WAV without decoding a lossy recording.
-5. Each chunk is committed to IndexedDB before upload. Large recorder blobs are split into ordered transport chunks of at most 8 MiB without changing the encoded stream.
-6. The uploader retries independently of capture. SQLite tracks manifests, expected counts, checksums, and confirmed storage objects. A track becomes complete only after every contiguous chunk is confirmed.
-7. A stopped recording can be downloaded as original A/V or WAV. **Finalize MKV** queues one FFmpeg remux at a time, producing a seekable container without re-encoding. FFmpeg must be installed locally for this, or set `FFMPEG_BIN=./scripts/ffmpeg-docker.sh` to use Docker. The production compose explicitly selects its built-in `ffmpeg`, overriding the local adapter.
+Hosts can download all originals; guests can download their own. Download tickets expire after five minutes. Downloads stream through the app; uploads prefer direct bucket transport. Classic WAV has a 4 GiB limit (about 12 hours at 48 kHz mono 16-bit). Use shorter takes.
 
-Microphone capture requests echo cancellation, noise suppression, and automatic gain off. **Use headphones.** This preserves the device/browser's PCM signal, not necessarily bit-perfect samples from the microphone hardware. Mute applies to both call and recording; camera off also affects the recorded track.
+Supported target: current desktop Chrome/Edge, four active participants. Mobile capture, screen sharing, 4K guarantees, lossless video, transcription, editing, RTMP, billing, per-account studio ownership, and multi-process coordination are outside this release.
 
-## Recovery and limits
+## Deploy to your VPS
 
-- Losing the call or internet does not stop local capture. Host controls need a server connection; an offline guest keeps recording until it reconnects and sees the stop command, or clicks **Stop my recording**.
-- Reloading/closing/crashing the page stops capture. On reopening this origin/profile, persisted unfinished recordings are marked interrupted and upload resumes. Rejoining an active take starts a new segment; it does not pretend capture continued during the gap.
-- `MediaRecorder` does not guarantee an abruptly terminated container is playable. Persisted chunks reduce data loss but cannot promise Riverside-level crash recovery. Inspect interrupted video; FFmpeg remux may help. Separate PCM/WAV is less dependent on container finalization.
-- Browser storage is finite and persistence can be denied. The app checks estimated headroom before joining and stops on local write failure. Uploaded browser copies remain until you remove them. Do not clear site data/private windows before uploading or saving local originals.
-- Sync is **approximate**: scheduled start + estimated server-clock mapping. The timing manifest supplies per-take offsets and segment timestamps. It does not perform sample-accurate sync, long-session drift correction, silence insertion, or automatic multi-camera composition. A/V and PCM capture startup can differ slightly.
-- Uploads are sequential but do not yet implement adaptive bandwidth throttling; on a slow uplink they can compete with call traffic.
-- Four active participants per room. Desktop Chrome/Edge is the supported POC target. Mobile Safari, screen sharing, 4K guarantees, lossless video, transcription, editing, live RTMP, and unattended background capture are outside this implementation.
-- WAV uses the classic 4 GiB RIFF limit (roughly 12 hours of 48 kHz mono 16-bit audio). Use shorter takes.
-- A browser needs to remain/reopen on this same origin to upload its local data. IndexedDB cannot transfer automatically to a different host/domain.
+1. Copy the checkout, your ignored `.env`, and `bucket.json` to the VPS. Start from `.env.example`; set `APP_ORIGIN=https://studio.yourdomain.com`, Google credentials/allowlist, and RealtimeKit credentials. For Google-only login, explicitly set `HOST_PASSWORD=`. Keep port 3000.
+2. Keep secrets out of Git. Use `chmod 600 .env bucket.json`. Compose mounts `bucket.json` read-only; the container runs as `bun` (UID 1000), so grant only that UID appropriate read access if host ownership differs. Compose file-secret mode alone may not override host bind-mount permissions.
+3. Add production bucket CORS. Point DNS at your VPS and configure HTTPS using the host Caddy example in `deploy/Caddyfile`. Adapt the upstream if your proxy runs in a container. Only the app's loopback port is published; RealtimeKit needs no local media server or UDP port range.
+4. Run `docker compose up -d --build`, then `docker compose exec studio bun scripts/doctor.ts`. Visit the HTTPS origin, sign in with an allowlisted Google account, invite a guest on another device, and check recording/recovery/downloads before regular use.
+5. Back up SQLite **and** the bucket. Keep one app process and one persistent SQLite volume. A small metadata database will not benefit from Turso just to move these media uploads; media travels directly to storage.
 
-## Prepare for a VPS
+The image includes FFmpeg and runs without root/capabilities. The database and export cache persist in `studio-data` at `/app/data`. Local use without FFmpeg can set `FFMPEG_BIN=./scripts/ffmpeg-docker.sh` to use Docker; production compose overrides that to its built-in executable. Finalized exports have no automatic expiration; monitor server disk usage. No automatic destructive media cleanup runs.
 
-Use LiveKit Cloud or a separately configured public LiveKit server. The checked-in production compose runs the app only and mounts the bucket configuration as a runtime secret. It does not publish anything automatically.
+For self-hosted LiveKit instead, use `deploy/livekit.yaml.example` as a starting point, configure TLS and TURN, and open the required media ports separately. The development compose is loopback-only and insufficient for remote guests.
 
-1. Copy the checkout, `.env`, and `bucket.json` to your VPS. Keep secret files out of Git. `chmod 600 .env bucket.json`; Docker Compose's local file-secret bind mounts may require a read-only copy owned/readable by the container's `bun` user (UID 1000). With UID mismatch, set the file group/ACL to allow only that user rather than making it world-readable.
-2. Set `APP_ORIGIN=https://studio.yourdomain.com`, a strong `HOST_PASSWORD`, `LIVEKIT_URL=wss://...`, and matching `LIVEKIT_API_KEY`/`LIVEKIT_API_SECRET`. Keep port 3000. Leave the example development keys behind when configuring a public LiveKit deployment.
-3. Configure bucket CORS for that exact HTTPS origin, or use the relay while testing. Bucket access remains private; downloads use short-lived app tickets.
-4. `docker compose up -d --build`
-5. Configure your existing reverse proxy using `deploy/Caddyfile` as an example. Point DNS at the VPS and terminate HTTPS. The application binds its published port to loopback only. The example assumes Caddy runs on the host; adapt the upstream for a container proxy.
-6. Back up the `studio-data` volume **and** your bucket. SQLite holds the relationship between room/participant/take and chunk objects. Bucket files alone are not a replacement for database backups.
+### Backups
 
-For self-hosted LiveKit, `deploy/livekit.yaml.example` documents the basic ports and key configuration. Run it separately with a secure WebSocket endpoint. Configure TURN/TLS for guests behind restrictive networks; the local development compose does not provide that coverage. See [LiveKit deployment documentation](https://docs.livekit.io/transport/self-hosting/deployment/).
+```sh
+# Consistent live SQLite snapshot, including committed WAL data:
+bun run backup
+# Optional explicit path (must be a new/empty file):
+bun run backup -- /secure/backups/studio.sqlite
+# Container snapshot, then copy out to an off-server backup:
+docker compose exec studio bun scripts/backup.ts /app/data/backup.sqlite
+docker compose cp studio:/app/data/backup.sqlite ./studio-backup.sqlite
+```
 
-The production image includes FFmpeg, runs the app as an unprivileged user, and persists recordings' metadata and export files in `/app/data`. Finalized exports are cached on disk without automatic expiration. Monitor space and add retention before regular production use. Original chunks remain in the bucket; there is no automatic destructive cleanup.
-
-This is a private POC with host-password login, HttpOnly sessions, room-scoped guest capabilities, recording ownership checks, strict upload manifests, bounded request sizes, and login throttling. It has no account system, billing, guest revocation UI, quotas, or horizontal coordination. Keep one app process and one SQLite volume.
+Backups contain bearer credentials and metadata: protect them as secrets. The command uses SQLite `VACUUM INTO`, checks integrity, and creates the snapshot with mode 0600. It will not overwrite a non-empty file. Restore with the app stopped, replace `studio.sqlite` from the backup, and remove stale `studio.sqlite-wal`/`studio.sqlite-shm` files before restarting. Keep the matching bucket data. Browser originals that have not uploaded cannot be recovered from a server backup.
 
 ## Verification
 
@@ -98,16 +138,16 @@ bunx playwright install chromium --only-shell
 bun run test:e2e
 ```
 
-Unit/API tests use an isolated SQLite database and mocked storage. They cover host/guest/room authorization, invite rotation, secret file exposure, manifest conflicts, incomplete uploads, relay byte validation, oversized requests, download tickets, and WAV headers.
+API tests isolate SQLite and mock bucket/Cloudflare responses. Google tests sign real RS256 JWTs with local keys and exercise state, nonce, PKCE, allowlist, and replay behavior. These are not live third-party acceptance tests.
 
-Browser tests use fake cameras/microphones, a real local LiveKit server, and configured storage. They create test sessions/objects under your application prefix. They cover two-party call/recording, offline guest capture and resumed uploads, streamed downloads, reload recovery, and mobile layout. The script writes downloaded test media under ignored `work/e2e-media/` for independent playback inspection. Test sessions remain available for inspection.
+Browser tests use fake camera/microphone devices, local LiveKit, and the configured real bucket. They create sessions and objects under the application prefix; test data remains for inspection. Scenarios cover two-party recording, offline capture/upload recovery, raw downloads, interrupted reload recovery, responsive layout, audio-only preview, paused uploads, offline shell reload, uploads after studio closure, and streamed local saves. Downloaded media lives under ignored `work/e2e-media/`.
 
-## Layout
+A live Google login and a real RealtimeKit call require operator credentials. The production container build also needs adequate free disk space. See `.env.example` for all configuration names.
 
-- `src/server/`: Hono API, SQLite, storage signing/confirmation, streamed downloads, export queue.
-- `src/client/`: UI, LiveKit call, local recorder, IndexedDB persistence, retrying uploader, PCM AudioWorklet.
-- `scripts/`: browser build, local setup, storage/CORS checks.
-- `deploy/`: HTTPS proxy, optional LiveKit configuration, bucket CORS example.
-- `tests/`: API/media tests and browser scenarios.
+## Source layout
 
-Useful references: [Hono](https://hono.dev/docs/getting-started/bun), [B2 authorization](https://www.backblaze.com/apidocs/b2-authorize-account), [MediaRecorder](https://developer.mozilla.org/en-US/docs/Web/API/MediaRecorder), [recording specification](https://www.w3.org/TR/mediastream-recording/).
+- `src/server/`: Hono API, Google auth, call broker, SQLite, bucket signing, downloads, FFmpeg remux queue.
+- `src/client/`: capture UI, device checks, call adapters, recorder, persistent local buffer/uploader, offline shell.
+- `docs/capture-contract.md`: boundary consumed by the future editor/processing app.
+- `scripts/`: setup, build, diagnostics, backups, bucket checks.
+- `deploy/`: HTTPS proxy, bucket CORS, optional LiveKit configuration.

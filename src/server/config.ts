@@ -1,6 +1,7 @@
+import { timingSafeEqual } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 export const dataDir = process.env.DATA_DIR || './data';
-mkdirSync(dataDir, { recursive: true });
+mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 export const config = {
   port: Number(process.env.PORT || 3000),
   host: process.env.HOST || '127.0.0.1',
@@ -9,8 +10,26 @@ export const config = {
   livekitUrl: process.env.LIVEKIT_URL || 'ws://localhost:7880',
   livekitKey: process.env.LIVEKIT_API_KEY || 'devkey',
   livekitSecret: process.env.LIVEKIT_API_SECRET || 'secret',
+  callProvider: process.env.CALL_PROVIDER || 'livekit',
+  cloudflareAccount: process.env.CLOUDFLARE_ACCOUNT_ID || '',
+  cloudflareApp: process.env.REALTIMEKIT_APP_ID || '',
+  cloudflareToken: process.env.CLOUDFLARE_API_TOKEN || '',
+  cloudflarePreset: process.env.REALTIMEKIT_PRESET || 'group_call_participant',
+  googleClientId: process.env.GOOGLE_CLIENT_ID || '',
+  googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
+  hostEmails: (process.env.HOST_EMAILS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
+  maxParticipants: 4,
   maxChunkBytes: 64 * 1024 * 1024,
 };
 export function secret() { return crypto.randomUUID() + crypto.randomUUID(); }
 export function hash(value: string) { return new Bun.CryptoHasher('sha256').update(value).digest('hex'); }
-export function equal(a: string, b: string) { return hash(a) === hash(b); }
+export function equal(a: string, b: string) { return timingSafeEqual(Buffer.from(hash(a), 'hex'), Buffer.from(hash(b), 'hex')); }
+
+export function validateConfig() {
+  const origin = new URL(config.origin);
+  if (origin.origin !== config.origin || !['http:', 'https:'].includes(origin.protocol)) throw new Error('APP_ORIGIN must be an HTTP(S) origin without a trailing slash or path.');
+  if (!['livekit', 'realtimekit', 'none'].includes(config.callProvider)) throw new Error('CALL_PROVIDER must be livekit, realtimekit, or none.');
+  const googleFields = [config.googleClientId, config.googleClientSecret, config.hostEmails.length];
+  if (googleFields.some(Boolean) && !googleFields.every(Boolean)) throw new Error('Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and HOST_EMAILS together.');
+  if (config.origin.startsWith('https:') && config.hostPassword === 'replace-with-a-long-random-password') throw new Error('Replace the example host password or disable password login.');
+}

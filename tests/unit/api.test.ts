@@ -27,7 +27,9 @@ async function join(r: any, host = false) {
   const response = await request(`/rooms/${r.id}/join`, { name: host ? 'Host' : 'Guest', capability: host ? r.hostToken : r.guestToken });
   expect(response.status).toBe(200);
   const identity = await response.json() as any;
-  return { identity, headers: { Authorization: `Bearer ${identity.token}`, 'X-Participant-Id': identity.participantId } };
+  const headers = { Authorization: `Bearer ${identity.token}`, 'X-Participant-Id': identity.participantId };
+  await request(`/rooms/${r.id}/heartbeat`, { ready: true }, headers);
+  return { identity, headers };
 }
 beforeAll(async () => {
   const response = await request('/login', { password: 'unit-test-password' });
@@ -105,4 +107,140 @@ describe('recording integrity', () => {
     expect((await request(`/rooms/${r.id}/recordings`, { id: crypto.randomUUID(), take: 999, kind: 'av', mime: 'video/webm', started: Date.now() }, host.headers)).status).toBe(400);
     expect((await request('/rooms', { name: 'x'.repeat(40000) }, { Cookie: cookie })).status).toBe(413);
   });
+});
+
+describe('capture lifecycle', () => {
+  test('waits for ready devices and serializes concurrent start commands', async () => {
+    const r = await room(), host = await join(r, true), guest = await join(r);
+    await request(`/rooms/${r.id}/heartbeat`, { ready: false, detail: { error: 'Microphone unavailable' } }, guest.headers);
+    expect((await request(`/rooms/${r.id}/control`, { action: 'start' }, host.headers)).status).toBe(409);
+    await request(`/rooms/${r.id}/heartbeat`, { ready: true }, guest.headers);
+    const results = await Promise.all([1, 2].map(() => request(`/rooms/${r.id}/control`, { action: 'start' }, host.headers)));
+    expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+    expect(db.query<{ n: number }, [string]>('SELECT COUNT(*) n FROM takes WHERE room=?').get(r.id)?.n).toBe(1);
+    expect((await request(`/rooms/${r.id}/closed`, { closed: true }, host.headers)).status).toBe(409);
+    await request(`/rooms/${r.id}/control`, { action: 'stop' }, host.headers);
+    const stopped = db.query<{ stopped: number }, [string]>('SELECT stopped FROM takes WHERE room=?').get(r.id)?.stopped;
+    await request(`/rooms/${r.id}/control`, { action: 'stop' }, host.headers);
+    expect(db.query<{ stopped: number }, [string]>('SELECT stopped FROM takes WHERE room=?').get(r.id)?.stopped).toBe(stopped);
+  });
+  test('expires invitations and closes admission while allowing recovered uploads', async () => {
+    const r = await room(), host = await join(r, true), guest = await join(r);
+    db.run('UPDATE room_settings SET invite_expires=0 WHERE room=?', [r.id]);
+    expect((await request(`/rooms/${r.id}/join`, { name: 'Late', capability: r.guestToken })).status).toBe(403);
+    await request(`/rooms/${r.id}/control`, { action: 'start' }, host.headers);
+    await request(`/rooms/${r.id}/control`, { action: 'stop' }, host.headers);
+    expect((await request(`/rooms/${r.id}/closed`, { closed: true }, host.headers)).status).toBe(200);
+    expect((await request(`/rooms/${r.id}/call`, {}, guest.headers)).status).toBe(409);
+    const rid = crypto.randomUUID(), base = `/rooms/${r.id}/recordings/${rid}`;
+    const metadata = { id: rid, take: 1, kind: 'pcm', mime: 'audio/pcm', sampleRate: 48000, started: Date.now() };
+    expect((await request(`/rooms/${r.id}/recordings`, metadata, guest.headers)).status).toBe(201);
+    expect((await request(`/rooms/${r.id}/recordings`, { ...metadata, started: metadata.started + 1 }, guest.headers)).status).toBe(409);
+    // An empty failed startup can be finalized and removed from browser recovery.
+    expect((await request(`${base}/finish`, { expected: 0, stopped: metadata.started, interrupted: true }, guest.headers)).status).toBe(200);
+    expect(db.query<{ status: string }, [string]>('SELECT status FROM recordings WHERE id=?').get(rid)?.status).toBe('empty');
+    expect((await request(`/rooms/${r.id}/closed`, { closed: false }, guest.headers)).status).toBe(403);
+  });
+  test('provides editor manifest v2 and limits guests to their own source manifests', async () => {
+    const r = await room(), host = await join(r, true), guest = await join(r);
+    await request(`/rooms/${r.id}/control`, { action: 'start' }, host.headers);
+    for (const person of [host, guest]) await request(`/rooms/${r.id}/recordings`, { id: crypto.randomUUID(), take: 1, kind: 'pcm', mime: 'audio/pcm', sampleRate: 48000, started: Date.now() }, person.headers);
+    const manifest = await (await request(`/rooms/${r.id}/manifest`, undefined, host.headers)).json() as any;
+    expect(manifest.version).toBe(2); expect(manifest.participants).toHaveLength(2); expect(manifest.takes).toHaveLength(1); expect(manifest.recordings).toHaveLength(2);
+    const own = await (await request(`/rooms/${r.id}/manifest`, undefined, guest.headers)).json() as any;
+    expect(own.recordings).toHaveLength(1); expect(own.recordings[0].participant).toBe(guest.identity.participantId);
+    const hostRec = manifest.recordings.find((r: any) => r.participant === host.identity.participantId);
+    expect((await request(`/rooms/${r.id}/recordings/${hostRec.id}/download`, {}, guest.headers)).status).toBe(403);
+  });
+});
+
+describe('external service boundaries', () => {
+  test('RealtimeKit keeps management credentials server-side, reuses meetings and refreshes tokens', async () => {
+    const { config } = await import('../../src/server/config');
+    const { callCredentials } = await import('../../src/server/calls');
+    const previous = { ...config };
+    Object.assign(config, { callProvider: 'realtimekit', cloudflareAccount: 'test-account', cloudflareApp: 'test-app', cloudflareToken: 'management-secret', cloudflarePreset: 'speakers' });
+    try {
+      const r = await room(), a = await join(r, true), b = await join(r);
+      const rr = db.query<any, [string]>('SELECT * FROM rooms WHERE id=?').get(r.id)!;
+      const pa = db.query<any, [string]>('SELECT * FROM participants WHERE id=?').get(a.identity.participantId)!;
+      const pb = db.query<any, [string]>('SELECT * FROM participants WHERE id=?').get(b.identity.participantId)!;
+      const requests: Array<{ path: string; body: any }> = [];
+      const fakeFetch = (async (url: string, options: any) => {
+        expect(options.headers.Authorization).toBe('Bearer management-secret');
+        const path = new URL(url).pathname; const body = JSON.parse(options.body); requests.push({ path, body });
+        return Response.json({ success: true, data: path.endsWith('/meetings') ? { id: 'meeting-123' } : path.endsWith('/token') ? { token: 'refreshed-participant-token' } : { id: `peer-${body.custom_participant_id}`, token: `participant-${body.custom_participant_id}` } });
+      }) as unknown as typeof fetch;
+      const [first, second] = await Promise.all([callCredentials(rr, pa, fakeFetch), callCredentials(rr, pb, fakeFetch)]);
+      expect(first.provider).toBe('realtimekit'); expect(second.provider).toBe('realtimekit');
+      expect(JSON.stringify(first)).not.toContain('management-secret');
+      expect(requests.filter(r => r.path.endsWith('/meetings'))).toHaveLength(1);
+      expect(requests[0].body.record_on_start).toBe(false);
+      expect(requests[1].body.preset_name).toBe('speakers');
+      await callCredentials(rr, pa, fakeFetch); expect(requests).toHaveLength(3);
+      db.run('UPDATE call_participants SET expires=0 WHERE participant=?', [pa.id]);
+      expect((await callCredentials(rr, pa, fakeFetch)).token).toBe('refreshed-participant-token');
+      expect(requests[3].path).toContain('/token');
+      expect((await request(`/rooms/${r.id}/call`, {})).status).toBe(401);
+    } finally { Object.assign(config, previous); }
+  });
+  test('Google uses signed identity tokens, PKCE, browser-bound single-use state and an email allowlist', async () => {
+    const { Hono } = await import('hono');
+    const { createGoogleAuth, verifyGoogleToken } = await import('../../src/server/auth');
+    const { config, hash } = await import('../../src/server/config');
+    const { SignJWT, generateKeyPair, exportJWK, createLocalJWKSet } = await import('jose');
+    const previous = { ...config };
+    Object.assign(config, { googleClientId: 'test-client', googleClientSecret: 'test-secret', hostEmails: ['host@example.com'] });
+    try {
+      const { privateKey, publicKey } = await generateKeyPair('RS256');
+      const keys = createLocalJWKSet({ keys: [{ ...await exportJWK(publicKey), kid: 'test', alg: 'RS256' }] });
+      let claims: Record<string, unknown> = {}, exchanged = 0;
+      const auth = new Hono().route('/api/auth/google', createGoogleAuth({
+        exchange: async (_code, verifier) => {
+          exchanged++; expect(verifier.length).toBeGreaterThan(43);
+          return new SignJWT(claims).setProtectedHeader({ alg: 'RS256', kid: 'test' }).setIssuer('https://accounts.google.com').setAudience('test-client').setSubject('google-subject').setIssuedAt().setExpirationTime('5m').sign(privateKey);
+        },
+        verify: token => verifyGoogleToken(token, keys),
+      }));
+      async function start() {
+        const response = await auth.request('http://localhost:3000/api/auth/google/start');
+        const url = new URL(response.headers.get('location')!);
+        const cookie = response.headers.get('set-cookie')!.split(';')[0];
+        const state = url.searchParams.get('state')!;
+        const saved = db.query<{ verifier: string }, [string]>('SELECT verifier FROM oauth_states WHERE state=?').get(hash(state))!;
+        expect(url.searchParams.get('code_challenge')).toBe(Buffer.from(hash(saved.verifier), 'hex').toString('base64url'));
+        return { url, cookie, callback: `http://localhost:3000/api/auth/google/callback?code=test-code&state=${state}` };
+      }
+      const flow = await start();
+      claims = { nonce: flow.url.searchParams.get('nonce'), email: 'host@example.com', email_verified: true };
+      const badBrowser = await auth.request(flow.callback);
+      expect(badBrowser.headers.get('location')).toBe('/?auth=invalid'); expect(exchanged).toBe(0);
+      const success = await auth.request(flow.callback, { headers: { Cookie: flow.cookie } });
+      expect(success.headers.get('location')).toBe('/');
+      const sessionCookie = success.headers.get('set-cookie')!;
+      expect(sessionCookie).toContain('HttpOnly'); expect(sessionCookie).toContain('studio_admin=');
+      const session = sessionCookie.match(/studio_admin=([^;]+)/)![1];
+      expect(db.query('SELECT * FROM admins WHERE token=?').get(hash(session))).not.toBeNull();
+      expect((await auth.request(flow.callback, { headers: { Cookie: flow.cookie } })).headers.get('location')).toBe('/?auth=invalid'); expect(exchanged).toBe(1);
+      for (const change of [{ email: 'stranger@example.com', email_verified: true }, { email: 'host@example.com', email_verified: false }, { email: 'host@example.com', email_verified: true, nonce: 'wrong' }]) {
+        const denied = await start(); claims = { nonce: denied.url.searchParams.get('nonce'), ...change };
+        expect((await auth.request(denied.callback, { headers: { Cookie: denied.cookie } })).headers.get('location')).toBe('/?auth=denied');
+      }
+      const wrongAudience = await new SignJWT({ email: 'host@example.com', nonce: 'x' }).setProtectedHeader({ alg: 'RS256', kid: 'test' }).setIssuer('https://accounts.google.com').setAudience('someone-else').setSubject('sub').setIssuedAt().setExpirationTime('5m').sign(privateKey);
+      await expect(verifyGoogleToken(wrongAudience, keys)).rejects.toThrow();
+    } finally { Object.assign(config, previous); }
+  });
+});
+
+
+test('concurrent chunk registrations cannot disagree or extend a finalized source', async () => {
+  const r = await room(), host = await join(r, true);
+  await request(`/rooms/${r.id}/control`, { action: 'start' }, host.headers);
+  const rid = crypto.randomUUID(), started = Date.now(), base = `/rooms/${r.id}/recordings/${rid}`;
+  await request(`/rooms/${r.id}/recordings`, { id: rid, take: 1, kind: 'av', mime: 'video/webm', started }, host.headers);
+  const results = await Promise.all(['a', 'b'].map(value => request(`${base}/chunks`, { seq: 0, size: 4, checksum: value.repeat(64) }, host.headers)));
+  expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+  const finishes = await Promise.all([started + 10, started + 20].map(stopped => request(`${base}/finish`, { expected: 1, stopped, interrupted: false }, host.headers)));
+  expect(finishes.map(r => r.status).sort()).toEqual([200, 409]);
+  expect((await request(`${base}/chunks`, { seq: 1, size: 4, checksum: 'a'.repeat(64) }, host.headers)).status).toBe(409);
 });

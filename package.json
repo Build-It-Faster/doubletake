@@ -10,13 +10,17 @@
     "test": "bun test tests/unit",
     "test:e2e": "bun run build && bunx playwright test",
     "storage:check": "bun scripts/storage-check.ts",
-    "storage:cors": "bun scripts/storage-cors.ts"
+    "storage:cors": "bun scripts/storage-cors.ts",
+    "doctor": "bun scripts/doctor.ts",
+    "backup": "bun scripts/backup.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "latest",
     "@aws-sdk/s3-request-presigner": "latest",
+    "@cloudflare/realtimekit": "^2.0.4",
     "hono": "latest",
     "idb": "latest",
+    "jose": "^6.2.14",
     "livekit-client": "latest",
     "livekit-server-sdk": "latest",
     "zod": "latest"

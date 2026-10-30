@@ -1,10 +1,11 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+import { getCookie, deleteCookie } from 'hono/cookie';
 import { serveStatic } from 'hono/bun';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
-import { AccessToken } from 'livekit-server-sdk';
+import { createGoogleAuth, googleConfigured, issueSession } from './auth';
+import { callCredentials, callConfigured } from './calls';
 import { config, secret, hash, equal } from './config';
 import { db, refreshStatus, type RoomRow, type ParticipantRow, type RecordingRow, type ChunkRow } from './db';
 import { objectKey, signPut, verifyObject, storage, putObject } from './storage';
@@ -17,6 +18,7 @@ const credential = z.object({ participantId: id, token: z.string().min(32).max(1
 function hashBytes(value: Uint8Array) { return new Bun.CryptoHasher('sha256').update(value).digest('hex'); }
 function fail(message: string, status: 400 | 401 | 403 | 404 | 409 | 503 = 400): never { throw new HTTPException(status, { message }); }
 function roomById(value: string) { return db.query<RoomRow, [string]>('SELECT * FROM rooms WHERE id=?').get(value) || fail('Studio not found', 404); }
+function roomSettings(room: string) { return db.query<{ closed: number; invite_expires: number }, [string]>('SELECT closed,invite_expires FROM room_settings WHERE room=?').get(room) || { closed: 0, invite_expires: 0 }; }
 const loginAttempts = new Map<string, { count: number; reset: number }>();
 export const app = new Hono();
 app.onError((error, c) => {
@@ -69,7 +71,8 @@ function owner(c: any, rec: RecordingRow) {
   return p;
 }
 app.get('/api/health', c => c.json({ ok: true }));
-app.get('/api/config', c => c.json({ authenticated: isAdmin(c), passwordConfigured: !!config.hostPassword, livekitUrl: config.livekitUrl, maxChunkBytes: config.maxChunkBytes }));
+app.get('/api/config', c => c.json({ authenticated: isAdmin(c), passwordConfigured: !!config.hostPassword, googleConfigured: googleConfigured(), callProvider: config.callProvider, callConfigured: callConfigured(), maxParticipants: config.maxParticipants, maxChunkBytes: config.maxChunkBytes }));
+app.route('/api/auth/google', createGoogleAuth());
 app.get('/api/time', c => c.json({ now: Date.now() }));
 app.post('/api/login', async c => {
   if (!config.hostPassword) fail('Set HOST_PASSWORD in .env before creating studios.', 503);
@@ -80,10 +83,7 @@ app.post('/api/login', async c => {
   if (++attempt.count > 10) return c.json({ error: 'Too many attempts. Try again in a minute.' }, 429);
   const { password } = z.object({ password: z.string().max(500) }).parse(await c.req.json());
   if (!equal(password, config.hostPassword)) fail('Incorrect password', 401);
-  const token = secret();
-  db.run('DELETE FROM admins WHERE expires<?', [Date.now()]);
-  db.run('INSERT INTO admins VALUES(?,?)', [hash(token), Date.now() + 86400000]);
-  setCookie(c, 'studio_admin', token, { httpOnly: true, secure: config.origin.startsWith('https:'), sameSite: 'Strict', path: '/', maxAge: 86400 });
+  issueSession(c);
   return c.json({ ok: true });
 });
 app.post('/api/logout', c => {
@@ -95,20 +95,24 @@ app.post('/api/logout', c => {
 app.get('/api/storage', async c => { admin(c); await storage(); return c.json({ configured: true }); });
 app.get('/api/rooms', c => {
   admin(c);
-  return c.json(db.query('SELECT id,name,created,take,recording FROM rooms ORDER BY created DESC LIMIT 100').all());
+  return c.json(db.query('SELECT r.id,r.name,r.created,r.take,r.recording,COALESCE(s.closed,0) closed FROM rooms r LEFT JOIN room_settings s ON s.room=r.id ORDER BY r.created DESC LIMIT 100').all());
 });
 app.post('/api/rooms', async c => {
   admin(c);
   const { name } = z.object({ name: z.string().trim().min(1).max(100) }).parse(await c.req.json());
   const room = crypto.randomUUID(), hostToken = secret(), guestToken = secret();
   db.run('INSERT INTO rooms(id,name,host_hash,guest_hash,created) VALUES(?,?,?,?,?)', [room, name, hash(hostToken), hash(guestToken), Date.now()]);
+  db.run('INSERT INTO room_settings VALUES(?,0,?)', [room, Date.now() + 86400000]);
   return c.json({ id: room, hostToken, guestToken }, 201);
 });
 app.post('/api/rooms/:room/invite', c => {
   host(c, c.req.param('room'));
   const token = secret();
-  db.run('UPDATE rooms SET guest_hash=? WHERE id=?', [hash(token), c.req.param('room')]);
-  return c.json({ token });
+  const room = roomById(c.req.param('room'));
+  const expires = Date.now() + 86400000;
+  db.run('UPDATE rooms SET guest_hash=? WHERE id=?', [hash(token), room.id]);
+  db.run('INSERT INTO room_settings VALUES(?,0,?) ON CONFLICT(room) DO UPDATE SET invite_expires=excluded.invite_expires', [room.id, expires]);
+  return c.json({ token, expires });
 });
 app.post('/api/rooms/:room/host-link', c => {
   admin(c);
@@ -119,34 +123,62 @@ app.post('/api/rooms/:room/host-link', c => {
 });
 app.post('/api/rooms/:room/join', async c => {
   const room = roomById(c.req.param('room'));
+  const settings = roomSettings(room.id);
   const input = z.object({ name: z.string().trim().min(1).max(60), capability: z.string().max(160).optional(), resume: credential.optional() }).parse(await c.req.json());
   let p: ParticipantRow | null = null;
   let token = input.resume?.token || secret();
   if (input.resume) {
     p = db.query<ParticipantRow, [string, string]>('SELECT * FROM participants WHERE id=? AND room=?').get(input.resume.participantId, room.id);
     if (!p || !equal(p.token_hash, hash(token))) fail('Saved participant credentials are invalid', 401);
+    if (settings.closed && !p.is_host) fail('This studio is closed. Your saved uploads can still finish.', 403);
   } else {
     const capabilityHash = hash(input.capability || '');
     const isHost = equal(room.host_hash, capabilityHash) || isAdmin(c);
+    if (!isHost && (settings.closed || settings.invite_expires < Date.now())) fail('This invitation has expired or the studio is closed.', 403);
     if (!isHost && !equal(room.guest_hash, capabilityHash)) fail('This invitation is invalid or expired', 403);
-    if (db.query<{ n: number }, [string, number]>('SELECT COUNT(*) n FROM participants WHERE room=? AND heartbeat>?').get(room.id, Date.now() - 15000)?.n! >= 4) fail('This POC supports four active participants', 409);
+    if (db.query<{ n: number }, [string, number]>('SELECT COUNT(*) n FROM participants WHERE room=? AND heartbeat>?').get(room.id, Date.now() - 15000)?.n! >= config.maxParticipants) fail('This studio supports four active participants', 409);
     p = { id: crypto.randomUUID(), room: room.id, name: input.name, token_hash: hash(token), is_host: +isHost, heartbeat: Date.now() };
     db.run('INSERT INTO participants VALUES(?,?,?,?,?,?)', [p.id, p.room, p.name, p.token_hash, p.is_host, p.heartbeat]);
   }
-  const jwt = new AccessToken(config.livekitKey, config.livekitSecret, { identity: p.id, name: p.name, ttl: '6h' });
-  jwt.addGrant({ roomJoin: true, room: room.id, canPublish: true, canSubscribe: true });
-  return c.json({ participantId: p.id, token, isHost: !!p.is_host, name: p.name, roomName: room.name, livekitUrl: config.livekitUrl, livekitToken: await jwt.toJwt() });
+  const others = db.query<{ n: number }, [string, string, number]>('SELECT COUNT(*) n FROM participants WHERE room=? AND id<>? AND heartbeat>?').get(room.id, p.id, Date.now() - 15000)!.n;
+  if (others >= config.maxParticipants) fail('This studio supports four active participants', 409);
+  db.run('UPDATE participants SET heartbeat=? WHERE id=?', [Date.now(), p.id]);
+  db.run('UPDATE participant_state SET ready=0,recording_take=NULL WHERE participant=?', [p.id]);
+  return c.json({ participantId: p.id, token, isHost: !!p.is_host, name: p.name, roomName: room.name, callProvider: config.callProvider });
+});
+app.post('/api/rooms/:room/call', async c => {
+  const p = participant(c, c.req.param('room'));
+  if (roomSettings(p.room).closed) fail('This studio is closed', 409);
+  return c.json(await callCredentials(roomById(p.room), p));
+});
+app.post('/api/rooms/:room/closed', async c => {
+  host(c, c.req.param('room'));
+  const room = roomById(c.req.param('room'));
+  const { closed } = z.object({ closed: z.boolean() }).parse(await c.req.json());
+  if (closed && room.recording) fail('Stop the take before closing the studio', 409);
+  db.run('INSERT INTO room_settings VALUES(?,?,?) ON CONFLICT(room) DO UPDATE SET closed=excluded.closed', [room.id, +closed, Date.now()]);
+  return c.json({ ok: true, closed });
+});
+app.post('/api/rooms/:room/leave', c => {
+  const p = participant(c, c.req.param('room'));
+  db.run('UPDATE participants SET heartbeat=0 WHERE id=?', [p.id]);
+  db.run('UPDATE participant_state SET ready=0 WHERE participant=?', [p.id]);
+  return c.json({ ok: true });
 });
 app.get('/api/rooms/:room', c => {
   member(c, c.req.param('room'));
   const room = roomById(c.req.param('room'));
-  const participants = db.query('SELECT id,name,is_host,heartbeat FROM participants WHERE room=?').all(room.id);
+  const participants = db.query("SELECT p.id,p.name,p.is_host,p.heartbeat,COALESCE(s.ready,0) ready,s.recording_take,s.detail FROM participants p LEFT JOIN participant_state s ON s.participant=p.id WHERE p.room=?").all(room.id);
   const recordings = db.query(`SELECT r.*,p.name,COALESCE((SELECT SUM(size) FROM chunks WHERE recording=r.id AND uploaded=1),0) bytes,(SELECT COUNT(*) FROM chunks WHERE recording=r.id AND uploaded=1) uploaded FROM recordings r JOIN participants p ON p.id=r.participant WHERE r.room=? ORDER BY r.started,r.kind`).all(room.id);
-  return c.json({ id: room.id, name: room.name, take: room.take, recording: !!room.recording, started: room.started, participants, recordings });
+  return c.json({ id: room.id, name: room.name, take: room.take, recording: !!room.recording, started: room.started, closed: !!roomSettings(room.id).closed, participants, recordings });
 });
-app.post('/api/rooms/:room/heartbeat', c => {
+app.post('/api/rooms/:room/heartbeat', async c => {
   const p = participant(c, c.req.param('room'));
-  db.run('UPDATE participants SET heartbeat=? WHERE id=?', [Date.now(), p.id]);
+  const input = z.object({ ready: z.boolean().default(false), recordingTake: z.number().int().positive().nullable().default(null), detail: z.object({ capture: z.string().max(100).optional(), freeBytes: z.number().min(0).optional(), pendingBytes: z.number().min(0).optional(), persistent: z.boolean().optional(), error: z.string().max(250).optional() }).default({}) }).parse(await c.req.json());
+  db.transaction(() => {
+    db.run('UPDATE participants SET heartbeat=? WHERE id=?', [Date.now(), p.id]);
+    db.run('INSERT INTO participant_state VALUES(?,?,?,?) ON CONFLICT(participant) DO UPDATE SET ready=excluded.ready,recording_take=excluded.recording_take,detail=excluded.detail', [p.id, +input.ready, input.recordingTake, JSON.stringify(input.detail)]);
+  })();
   return c.json({ ok: true, now: Date.now() });
 });
 app.post('/api/rooms/:room/control', async c => {
@@ -154,17 +186,24 @@ app.post('/api/rooms/:room/control', async c => {
   const { action } = z.object({ action: z.enum(['start', 'stop']) }).parse(await c.req.json());
   const room = roomById(c.req.param('room'));
   if (action === 'start') {
-    if (room.recording) fail('Already recording', 409);
+    if (roomSettings(room.id).closed) fail('Reopen this studio before recording', 409);
     await storage();
-    // Schedule slightly ahead so each client can start against its estimated server clock.
-    const started = Date.now() + 2000;
+    // Re-read inside the transaction: concurrent start requests must create one take.
     db.transaction(() => {
-      db.run('UPDATE rooms SET recording=1,take=take+1,started=? WHERE id=? AND recording=0', [started, room.id]);
-      db.run('INSERT INTO takes(room,take,started) VALUES(?,?,?)', [room.id, room.take + 1, started]);
+      const current = roomById(room.id);
+      if (roomSettings(room.id).closed) fail('Reopen this studio before recording', 409);
+      if (current.recording) fail('Already recording', 409);
+      const active = db.query<{ ready: number }, [string, number]>('SELECT COALESCE(s.ready,0) ready FROM participants p LEFT JOIN participant_state s ON s.participant=p.id WHERE p.room=? AND p.heartbeat>?').all(room.id, Date.now() - 15000);
+      if (!active.length || active.some(p => !p.ready)) fail('Wait until every connected participant is ready', 409);
+      const started = Date.now() + 2000;
+      db.run('UPDATE rooms SET recording=1,take=take+1,started=? WHERE id=?', [started, room.id]);
+      db.run('INSERT INTO takes(room,take,started) VALUES(?,?,?)', [room.id, current.take + 1, started]);
     })();
   } else {
-    db.run('UPDATE rooms SET recording=0 WHERE id=?', [room.id]);
-    db.run('UPDATE takes SET stopped=? WHERE room=? AND take=?', [Date.now(), room.id, room.take]);
+    db.transaction(() => {
+      db.run('UPDATE rooms SET recording=0 WHERE id=?', [room.id]);
+      db.run('UPDATE takes SET stopped=COALESCE(stopped,?) WHERE room=? AND take=?', [Date.now(), room.id, room.take]);
+    })();
   }
   return c.json({ ok: true });
 });
@@ -173,21 +212,31 @@ app.post('/api/rooms/:room/recordings', async c => {
   const room = roomById(p.room);
   const input = z.object({ id, take: z.number().int().positive(), kind: z.enum(['av', 'pcm']), mime: z.enum(['video/webm', 'video/mp4', 'audio/webm', 'audio/mp4', 'audio/pcm']), sampleRate: z.number().int().min(8000).max(192000).optional(), started: number.min(0) }).parse(await c.req.json());
   const existing = db.query<RecordingRow, [string]>('SELECT * FROM recordings WHERE id=?').get(input.id);
-  if (existing) { owner(c, existing); return c.json({ id: existing.id }); }
+  if (existing) {
+    owner(c, existing);
+    if (existing.room !== room.id || existing.take !== input.take || existing.kind !== input.kind || existing.mime !== input.mime || existing.started !== input.started || existing.sample_rate !== (input.sampleRate || null)) fail('Recording metadata conflicts with the registered source', 409);
+    return c.json({ id: existing.id });
+  }
   // A recovered local take can register after the room has stopped.
   if (input.take > room.take || (input.kind === 'pcm' && !input.sampleRate)) fail('Invalid take or sample rate');
+  if ((input.kind === 'pcm') !== (input.mime === 'audio/pcm')) fail('Track kind and encoding do not match');
   db.run('INSERT INTO recordings(id,room,participant,take,kind,mime,sample_rate,started) VALUES(?,?,?,?,?,?,?,?)', [input.id, p.room, p.id, input.take, input.kind, input.mime, input.sampleRate || null, input.started]);
   return c.json({ id: input.id }, 201);
 });
 app.post('/api/rooms/:room/recordings/:recording/chunks', async c => {
   const rec = recording(c); owner(c, rec);
   const input = chunkInput.parse(await c.req.json());
-  if (rec.expected !== null && input.seq >= rec.expected) fail('Chunk sequence exceeds finalized manifest', 409);
-  const previous = db.query<ChunkRow, [string, number]>('SELECT * FROM chunks WHERE recording=? AND seq=?').get(rec.id, input.seq);
-  if (previous && (previous.checksum !== input.checksum || previous.size !== input.size)) fail('Chunk conflicts with previously registered bytes', 409);
+  if (rec.kind === 'pcm' && input.size % 2) fail('16-bit PCM chunks must contain whole samples');
   const key = await objectKey(rec.room, rec.id, input.seq);
-  db.run('INSERT OR IGNORE INTO chunks(recording,seq,size,checksum,object_key) VALUES(?,?,?,?,?)', [rec.id, input.seq, input.size, input.checksum, key]);
-  if (previous?.uploaded) return c.json({ uploaded: true });
+  const uploaded = db.transaction(() => {
+    const latest = recording(c);
+    if (latest.expected !== null && input.seq >= latest.expected) fail('Chunk sequence exceeds finalized manifest', 409);
+    const previous = db.query<ChunkRow, [string, number]>('SELECT * FROM chunks WHERE recording=? AND seq=?').get(rec.id, input.seq);
+    if (previous && (previous.checksum !== input.checksum || previous.size !== input.size)) fail('Chunk conflicts with previously registered bytes', 409);
+    db.run('INSERT OR IGNORE INTO chunks(recording,seq,size,checksum,object_key) VALUES(?,?,?,?,?)', [rec.id, input.seq, input.size, input.checksum, key]);
+    return !!previous?.uploaded;
+  })();
+  if (uploaded) return c.json({ uploaded: true });
   return c.json({ uploaded: false, url: await signPut(key, input.size, input.checksum), headers: { 'Content-Type': 'application/octet-stream', 'x-amz-meta-sha256': input.checksum } });
 });
 app.post('/api/rooms/:room/recordings/:recording/chunks/:seq/proxy', async c => {
@@ -213,8 +262,9 @@ app.post('/api/rooms/:room/recordings/:recording/chunks/:seq/confirm', async c =
 });
 app.post('/api/rooms/:room/recordings/:recording/finish', async c => {
   const rec = recording(c); owner(c, rec);
-  const input = z.object({ expected: z.number().int().min(1).max(100001), stopped: number.min(rec.started), interrupted: z.boolean() }).parse(await c.req.json());
-  if (rec.expected !== null && rec.expected !== input.expected) fail('Finalized chunk count cannot change', 409);
+  const input = z.object({ expected: z.number().int().min(0).max(100001), stopped: number.min(rec.started), interrupted: z.boolean() }).parse(await c.req.json());
+  const latest = recording(c);
+  if (latest.expected !== null && (latest.expected !== input.expected || latest.stopped !== input.stopped || !!latest.interrupted !== input.interrupted)) fail('Finalized recording manifest cannot change', 409);
   const outside = db.query('SELECT seq FROM chunks WHERE recording=? AND seq>=?').get(rec.id, input.expected);
   if (outside) fail('Manifest omits registered chunks', 409);
   db.run('UPDATE recordings SET expected=?,stopped=?,status=?,interrupted=? WHERE id=?', [input.expected, input.stopped, 'uploading', +input.interrupted, rec.id]);
@@ -226,6 +276,7 @@ db.exec('CREATE TABLE IF NOT EXISTS downloads (token TEXT PRIMARY KEY, recording
 app.post('/api/rooms/:room/recordings/:recording/download', async c => {
   member(c, c.req.param('room'));
   const rec = recording(c);
+  if (!isAdmin(c)) { const p = participant(c, rec.room); if (!p.is_host && p.id !== rec.participant) fail('Only the host can download another participant’s originals', 403); }
   if (rec.status !== 'complete') fail('Wait for all recording chunks to upload', 409);
   const { finalized } = z.object({ finalized: z.boolean().optional() }).parse(await c.req.json());
   if (finalized && rec.kind === 'av') {
@@ -241,6 +292,7 @@ app.get('/api/rooms/:room/exports/:job', c => {
   member(c, c.req.param('room'));
   const job = getJob(c.req.param('job'));
   if (!job || job.room !== c.req.param('room')) fail('Export not found', 404);
+  if (!isAdmin(c)) { const p = participant(c, job.room); const rec = db.query<RecordingRow, [string]>('SELECT * FROM recordings WHERE id=?').get(job.recording)!; if (!p.is_host && p.id !== rec.participant) fail('Only the host can download another participant’s originals', 403); }
   if (job.status !== 'complete') return c.json({ status: job.status, error: job.error });
   const ticket = secret();
   db.run('INSERT INTO downloads VALUES(?,?,?,?)', [hash(ticket), job.recording, job.id, Date.now() + 300000]);
@@ -266,12 +318,16 @@ app.get('/api/downloads/:ticket', c => {
 app.get('/api/rooms/:room/manifest', c => {
   member(c, c.req.param('room'));
   const room = roomById(c.req.param('room'));
-  const recordings = db.query<RecordingRow, [string]>('SELECT * FROM recordings WHERE room=? ORDER BY started').all(room.id);
-  return c.json({ version: 1, room: { id: room.id, name: room.name }, timing: 'started/stopped are client monotonic timestamps mapped to estimated server epoch; approximate alignment, no drift correction', recordings: recordings.map(r => ({ ...r, offsetMs: r.started - (db.query<{ started: number }, [string, number]>('SELECT started FROM takes WHERE room=? AND take=?').get(room.id, r.take)?.started || r.started), chunks: db.query('SELECT seq,size,checksum,uploaded FROM chunks WHERE recording=? ORDER BY seq').all(r.id) })) });
+  const p = isAdmin(c) ? undefined : participant(c, room.id);
+  const recordings = db.query<RecordingRow, [string]>('SELECT * FROM recordings WHERE room=? ORDER BY started').all(room.id).filter(r => !p || p.is_host || r.participant === p.id);
+  const takes = db.query<{ take: number; started: number; stopped: number | null }, [string]>('SELECT take,started,stopped FROM takes WHERE room=? ORDER BY take').all(room.id);
+  const participants = db.query('SELECT id,name,is_host FROM participants WHERE room=?').all(room.id);
+  return c.json({ version: 2, generatedAt: Date.now(), room: { id: room.id, name: room.name, closed: !!roomSettings(room.id).closed }, participants, takes, timing: { unit: 'milliseconds', clock: 'estimated server epoch', alignment: 'approximate; client monotonic time mapped to server epoch', driftCorrection: false }, recordings: recordings.map(r => ({ ...r, offsetMs: r.started - (takes.find(t => t.take === r.take)?.started || r.started), durationMs: r.stopped === null ? null : r.stopped - r.started, audio: r.kind === 'pcm' ? { sampleRate: r.sample_rate, channels: 1, encoding: 'pcm_s16le', samples: db.query<{ bytes: number }, [string]>('SELECT COALESCE(SUM(size),0) bytes FROM chunks WHERE recording=?').get(r.id)!.bytes / 2 } : undefined, downloadEndpoint: `/api/rooms/${room.id}/recordings/${r.id}/download`, chunks: db.query('SELECT seq,size,checksum,object_key,uploaded FROM chunks WHERE recording=? ORDER BY seq').all(r.id) })) });
 });
 app.all('/api/*', c => c.json({ error: 'Not found' }, 404));
 app.use('/app.js', serveStatic({ root: './dist' }));
 app.use('/style.css', serveStatic({ root: './dist' }));
+app.get('/sw.js', c => { c.header('Cache-Control', 'no-cache'); return serveStatic({ path: './dist/sw.js' })(c, async () => {}); });
 app.use('/pcm-worklet.js', serveStatic({ root: './dist' }));
 app.get('/', serveStatic({ path: './dist/index.html' }));
 app.get('/studio/:room', serveStatic({ path: './dist/index.html' }));
