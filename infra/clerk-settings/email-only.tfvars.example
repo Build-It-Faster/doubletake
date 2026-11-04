@@ -1,0 +1,8 @@
+# Example email-only sign-in settings. This optional module needs Platform API access.
+application_id = "YOUR_CLERK_APPLICATION_ID"
+instance_id    = "YOUR_CLERK_INSTANCE_ID"
+instance_config = {
+  connection_oauth_google = { enabled = false }
+  connection_oauth_github = { enabled = false }
+  connection_oauth_x      = { enabled = false }
+}
