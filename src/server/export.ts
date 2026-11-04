@@ -1,12 +1,12 @@
 import { mkdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { db, type ChunkRow, type RecordingRow } from './db';
+import { recordingChunks, type ChunkRow, type RecordingRow } from './state';
 import { dataDir } from './config';
 import { readObject } from './storage';
 
 import { wavHeader } from './wav';
 export function recordingStream(recording: RecordingRow, chunks: ChunkRow[], range?: { start: number; end: number }) {
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let reader: Pick<ReadableStreamDefaultReader<Uint8Array>, 'read' | 'cancel' | 'releaseLock'> | undefined;
   const pcmBytes = chunks.reduce((n, chunk) => n + chunk.size, 0);
   const header = recording.kind === 'pcm' ? wavHeader(pcmBytes, recording.sample_rate!) : undefined;
   const start = range?.start ?? 0, end = range?.end ?? pcmBytes + (header?.length || 0) - 1;
@@ -41,21 +41,21 @@ export function recordingStream(recording: RecordingRow, chunks: ChunkRow[], ran
 }
 
 type Job = { id: string; recording: string; room: string; status: string; path: string | null; error: string | null };
-db.exec('CREATE TABLE IF NOT EXISTS exports (id TEXT PRIMARY KEY, recording TEXT NOT NULL, room TEXT NOT NULL, status TEXT NOT NULL, path TEXT, error TEXT)');
-db.run("UPDATE exports SET status='failed', error='Server restarted; retry export.' WHERE status IN ('queued','processing')");
+const jobs = new Map<string, Job>();
 let queue = Promise.resolve();
 export function exportJob(recording: RecordingRow) {
-  const existing = db.query<Job, [string]>("SELECT * FROM exports WHERE recording=? AND status IN ('queued','processing','complete') ORDER BY rowid DESC LIMIT 1").get(recording.id);
+  const existing = [...jobs.values()].reverse().find(job => job.room === recording.room && job.recording === recording.id && ['queued', 'processing', 'complete'].includes(job.status));
   if (existing) return existing;
   const id = crypto.randomUUID();
-  db.run('INSERT INTO exports(id,recording,room,status) VALUES(?,?,?,?)', [id, recording.id, recording.room, 'queued']);
+  const job: Job = { id, recording: recording.id, room: recording.room, status: 'queued', path: null, error: null };
+  jobs.set(id, job);
   queue = queue.then(async () => {
     const folder = resolve(dataDir, 'exports', id);
     const input = join(folder, 'input.webm');
     try {
-      db.run("UPDATE exports SET status='processing' WHERE id=?", [id]);
+      job.status = 'processing';
       await mkdir(folder, { recursive: true, mode: 0o700 });
-      const chunks = db.query<ChunkRow, [string]>('SELECT * FROM chunks WHERE recording=? ORDER BY seq').all(recording.id);
+      const chunks = await recordingChunks(recording.room, recording.id);
       const reader = recordingStream(recording, chunks).getReader();
       const writer = Bun.file(input).writer();
       try {
@@ -76,12 +76,12 @@ export function exportJob(recording: RecordingRow) {
       const code = await proc.exited;
       await errorOutput;
       if (code !== 0) throw new Error('FFmpeg could not finalize this recording. The original download remains available.');
-      db.run("UPDATE exports SET status='complete', path=? WHERE id=?", [output, id]);
+      job.status = 'complete'; job.path = output;
     } catch (error) {
       const message = error instanceof Error && error.message.includes('FFmpeg could not') ? error.message : 'Export failed. Ensure FFmpeg is installed and storage is reachable.';
-      db.run("UPDATE exports SET status='failed', error=? WHERE id=?", [message, id]);
+      job.status = 'failed'; job.error = message;
     } finally { await rm(input, { force: true }); }
   }).catch(() => {});
   return getJob(id)!;
 }
-export function getJob(id: string) { return db.query<Job, [string]>('SELECT * FROM exports WHERE id=?').get(id); }
+export function getJob(id: string) { return jobs.get(id); }

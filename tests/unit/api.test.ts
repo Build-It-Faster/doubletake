@@ -6,16 +6,34 @@ process.env.APP_ORIGIN = 'http://localhost:3000';
 process.env.APP_ALLOWED_ORIGINS = 'http://localhost:49152';
 mkdirSync(process.env.DATA_DIR, { recursive: true });
 const objects = new Map<string, { size: number; checksum: string }>();
+const records = new Map<string, { value: unknown; etag: string }>();
+let revision = 0, rejectWrite = false, jsonReads = 0;
+let beforePublish: (() => Promise<void>) | undefined;
+const signedKeys: string[] = [];
 mock.module('../../src/server/storage', () => ({
   storage: async () => ({ prefix: 'test/' }),
-  objectKey: async (room: string, recording: string, seq: number) => `test/${room}/${recording}/${seq}`,
-  signPut: async (key: string) => `https://storage.invalid/${key}`,
+  objectKey: async (room: string, participant: string, _take: number, recording: string, seq: number, checksum: string, staging = false) => `test/${staging ? 'uploads' : 'sessions'}/${room}/${participant}/${recording}/${seq}-${checksum}`,
+  signPut: async (key: string) => { signedKeys.push(key); return `https://storage.invalid/${key}`; },
+  getJSON: async (path: string) => { jsonReads++; return structuredClone(records.get(path) ?? null); },
+  putJSON: async (path: string, value: unknown, etag: string | null) => {
+    if (rejectWrite) { rejectWrite = false; throw new Error('Bucket unavailable'); }
+    if ((records.get(path)?.etag ?? null) !== etag) throw new Error('PreconditionFailed');
+    const next = String(++revision); records.set(path, { value: structuredClone(value), etag: next }); return next;
+  },
+  removeJSON: async (path: string) => { records.delete(path); },
+  listJSON: async (prefix: string) => [...records.keys()].filter(key => key.startsWith(prefix)),
+  publishObject: async (source: string, target: string, size: number, checksum: string) => {
+    await beforePublish?.();
+    const object = objects.get(source);
+    if (object?.size !== size || object.checksum !== checksum) return false;
+    objects.set(target, { ...object }); return true;
+  },
   verifyObject: async (key: string, size: number, checksum: string) => { const o = objects.get(key); return o?.size === size && o.checksum === checksum; },
   putObject: async (key: string, body: Uint8Array, checksum: string) => { objects.set(key, { size: body.length, checksum }); },
   readObject: async (_key: string, range?: { start: number; end: number }) => new ReadableStream({ start(c) { const bytes = new Uint8Array([1, 2, 3, 4]); c.enqueue(range ? bytes.slice(range.start, range.end + 1) : bytes); c.close(); } }),
 }));
 const { app } = await import('../../src/server/app');
-const { db } = await import('../../src/server/db');
+const { state, BucketState, refreshStatus, roomPath, participantPath, recordingPath, chunkPath, participantPresence } = await import('../../src/server/state');
 let cookie = '';
 async function request(path: string, body?: any, headers: Record<string, string> = {}, method?: string) {
   return app.request(`http://localhost:3000/api${path}`, { method: method || (body === undefined ? 'GET' : 'POST'), headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -79,15 +97,15 @@ describe('recording integrity', () => {
     expect((await request(`${base}/chunks`, { seq: 0, size: 4, checksum }, host.headers)).status).toBe(200);
     expect((await request(`${base}/chunks/0/confirm`, {}, host.headers)).status).toBe(409);
     expect((await request(`${base}/chunks`, { seq: 0, size: 5, checksum }, host.headers)).status).toBe(409);
-    objects.set(`test/${r.id}/${rid}/0`, { size: 4, checksum });
+    objects.set((await state.get<any>(chunkPath(r.id, rid, 0)))!.upload_key, { size: 4, checksum });
     expect((await request(`${base}/chunks/0/confirm`, {}, host.headers)).status).toBe(200);
     expect((await request(`${base}/finish`, { expected: 2, stopped: Date.now(), interrupted: false }, host.headers)).status).toBe(200);
     expect((await request(`${base}/download`, {}, host.headers)).status).toBe(409);
-    expect(db.query<{ status: string }, [string]>('SELECT status FROM recordings WHERE id=?').get(rid)?.status).toBe('uploading');
+    expect((await refreshStatus((await state.get<any>(recordingPath(r.id, rid)))!)).status).toBe('uploading');
     await request(`${base}/chunks`, { seq: 1, size: 4, checksum }, host.headers);
-    objects.set(`test/${r.id}/${rid}/1`, { size: 4, checksum });
+    objects.set((await state.get<any>(chunkPath(r.id, rid, 1)))!.upload_key, { size: 4, checksum });
     await request(`${base}/chunks/1/confirm`, {}, host.headers);
-    expect(db.query<{ status: string }, [string]>('SELECT status FROM recordings WHERE id=?').get(rid)?.status).toBe('complete');
+    expect((await refreshStatus((await state.get<any>(recordingPath(r.id, rid)))!)).status).toBe('complete');
     expect((await request(`${base}/finish`, { expected: 3, stopped: Date.now(), interrupted: false }, host.headers)).status).toBe(409);
     const link = await (await request(`${base}/download`, {}, host.headers)).json() as any;
     expect(link.url).toMatch(/^\/api\/downloads\//);
@@ -117,7 +135,7 @@ describe('recording integrity', () => {
     expect((await post(new Uint8Array([4, 3, 2, 1]))).status).toBe(409);
     expect((await post(bytes)).status).toBe(200);
     expect((await request(`${base}/chunks/0/confirm`, {}, host.headers)).status).toBe(200);
-    const source = db.query<any, [string]>('SELECT * FROM recordings WHERE id=?').get(rid)!;
+    const source = (await state.get<any>(recordingPath(r.id, rid)))!;
     await request(`${base}/finish`, { expected: 1, stopped: source.started + 100, interrupted: false }, host.headers);
     const preview = await (await request(`${base}/download`, { preview: true }, host.headers)).json() as any;
     const header = await app.request(`http://localhost:3000${preview.url}`, { headers: { Range: 'bytes=0-43' } });
@@ -140,16 +158,16 @@ describe('capture lifecycle', () => {
     await request(`/rooms/${r.id}/heartbeat`, { ready: true }, guest.headers);
     const results = await Promise.all([1, 2].map(() => request(`/rooms/${r.id}/control`, { action: 'start' }, host.headers)));
     expect(results.map(r => r.status).sort()).toEqual([200, 409]);
-    expect(db.query<{ n: number }, [string]>('SELECT COUNT(*) n FROM takes WHERE room=?').get(r.id)?.n).toBe(1);
+    expect((await state.get<any>(roomPath(r.id)))!.takes.length).toBe(1);
     expect((await request(`/rooms/${r.id}/closed`, { closed: true }, host.headers)).status).toBe(409);
     await request(`/rooms/${r.id}/control`, { action: 'stop' }, host.headers);
-    const stopped = db.query<{ stopped: number }, [string]>('SELECT stopped FROM takes WHERE room=?').get(r.id)?.stopped;
+    const stopped = (await state.get<any>(roomPath(r.id)))!.takes[0].stopped;
     await request(`/rooms/${r.id}/control`, { action: 'stop' }, host.headers);
-    expect(db.query<{ stopped: number }, [string]>('SELECT stopped FROM takes WHERE room=?').get(r.id)?.stopped).toBe(stopped);
+    expect((await state.get<any>(roomPath(r.id)))!.takes[0].stopped).toBe(stopped);
   });
   test('expires invitations and closes admission while allowing recovered uploads', async () => {
     const r = await room(), host = await join(r, true), guest = await join(r);
-    db.run('UPDATE room_settings SET invite_expires=0 WHERE room=?', [r.id]);
+    await state.put(roomPath(r.id), { ...await state.get<any>(roomPath(r.id)), invite_expires: 0 });
     expect((await request(`/rooms/${r.id}/join`, { name: 'Late', capability: r.guestToken })).status).toBe(403);
     await request(`/rooms/${r.id}/control`, { action: 'start' }, host.headers);
     await request(`/rooms/${r.id}/control`, { action: 'stop' }, host.headers);
@@ -161,7 +179,7 @@ describe('capture lifecycle', () => {
     expect((await request(`/rooms/${r.id}/recordings`, { ...metadata, started: metadata.started + 1 }, guest.headers)).status).toBe(409);
     // An empty failed startup can be finalized and removed from browser recovery.
     expect((await request(`${base}/finish`, { expected: 0, stopped: metadata.started, interrupted: true }, guest.headers)).status).toBe(200);
-    expect(db.query<{ status: string }, [string]>('SELECT status FROM recordings WHERE id=?').get(rid)?.status).toBe('empty');
+    expect((await refreshStatus((await state.get<any>(recordingPath(r.id, rid)))!)).status).toBe('empty');
     expect((await request(`/rooms/${r.id}/closed`, { closed: false }, guest.headers)).status).toBe(403);
   });
   test('provides editor manifest v2 and limits guests to their own source manifests', async () => {
@@ -185,9 +203,9 @@ describe('external service boundaries', () => {
     Object.assign(config, { callProvider: 'realtimekit', cloudflareAccount: 'test-account', cloudflareApp: 'test-app', cloudflareToken: 'management-secret', cloudflarePreset: 'speakers' });
     try {
       const r = await room(), a = await join(r, true), b = await join(r);
-      const rr = db.query<any, [string]>('SELECT * FROM rooms WHERE id=?').get(r.id)!;
-      const pa = db.query<any, [string]>('SELECT * FROM participants WHERE id=?').get(a.identity.participantId)!;
-      const pb = db.query<any, [string]>('SELECT * FROM participants WHERE id=?').get(b.identity.participantId)!;
+      const rr = (await state.get<any>(roomPath(r.id)))!;
+      const pa = (await state.get<any>(participantPath(r.id, a.identity.participantId)))!;
+      const pb = (await state.get<any>(participantPath(r.id, b.identity.participantId)))!;
       const requests: Array<{ path: string; body: any }> = [];
       const fakeFetch = (async (url: string, options: any) => {
         expect(options.headers.Authorization).toBe('Bearer management-secret');
@@ -201,7 +219,7 @@ describe('external service boundaries', () => {
       expect(requests[0].body.record_on_start).toBe(false);
       expect(requests[1].body.preset_name).toBe('speakers');
       await callCredentials(rr, pa, fakeFetch); expect(requests).toHaveLength(3);
-      db.run('UPDATE call_participants SET expires=0 WHERE participant=?', [pa.id]);
+      await state.put(`call-participants/${pa.id}`, { ...await state.get<any>(`call-participants/${pa.id}`), expires: 0 });
       expect((await callCredentials(rr, pa, fakeFetch)).token).toBe('refreshed-participant-token');
       expect(requests[3].path).toContain('/token');
       expect((await request(`/rooms/${r.id}/call`, {})).status).toBe(401);
@@ -230,7 +248,7 @@ describe('external service boundaries', () => {
         const url = new URL(response.headers.get('location')!);
         const cookie = response.headers.get('set-cookie')!.split(';')[0];
         const state = url.searchParams.get('state')!;
-        const saved = db.query<{ verifier: string }, [string]>('SELECT verifier FROM oauth_states WHERE state=?').get(hash(state))!;
+        const saved = (await (await import('../../src/server/state')).state.get<{ verifier: string }>(`oauth/${hash(state)}`))!;
         expect(url.searchParams.get('code_challenge')).toBe(Buffer.from(hash(saved.verifier), 'hex').toString('base64url'));
         return { url, cookie, callback: `http://localhost:3000/api/auth/google/callback?code=test-code&state=${state}` };
       }
@@ -243,7 +261,7 @@ describe('external service boundaries', () => {
       const sessionCookie = success.headers.get('set-cookie')!;
       expect(sessionCookie).toContain('HttpOnly'); expect(sessionCookie).toContain('studio_admin=');
       const session = sessionCookie.match(/studio_admin=([^;]+)/)![1];
-      expect(db.query('SELECT * FROM admins WHERE token=?').get(hash(session))).not.toBeNull();
+      expect(await state.get(`admins/${hash(session)}`)).not.toBeNull();
       expect((await auth.request(flow.callback, { headers: { Cookie: flow.cookie } })).headers.get('location')).toBe('/?auth=invalid'); expect(exchanged).toBe(1);
       for (const change of [{ email: 'stranger@example.com', email_verified: true }, { email: 'host@example.com', email_verified: false }, { email: 'host@example.com', email_verified: true, nonce: 'wrong' }]) {
         const denied = await start(); claims = { nonce: denied.url.searchParams.get('nonce'), ...change };
@@ -266,4 +284,144 @@ test('concurrent chunk registrations cannot disagree or extend a finalized sourc
   const finishes = await Promise.all([started + 10, started + 20].map(stopped => request(`${base}/finish`, { expected: 1, stopped, interrupted: false }, host.headers)));
   expect(finishes.map(r => r.status).sort()).toEqual([200, 409]);
   expect((await request(`${base}/chunks`, { seq: 1, size: 4, checksum: 'a'.repeat(64) }, host.headers)).status).toBe(409);
+});
+
+
+describe('bucket authority', () => {
+  test('rebuilds rooms, source manifests and chunk receipts without local database state', async () => {
+    const r = await room(), host = await join(r, true);
+    await request(`/rooms/${r.id}/control`, { action: 'start' }, host.headers);
+    const rid = crypto.randomUUID(), base = `/rooms/${r.id}/recordings/${rid}`, started = Date.now();
+    await request(`/rooms/${r.id}/recordings`, { id: rid, take: 1, kind: 'av', mime: 'video/webm', started }, host.headers);
+    await request(`${base}/chunks`, { seq: 0, size: 4, checksum: 'a'.repeat(64) }, host.headers);
+    const chunk = (await state.get<any>(chunkPath(r.id, rid, 0)))!;
+    objects.set(chunk.upload_key, { size: 4, checksum: 'a'.repeat(64) });
+    await request(`${base}/chunks/0/confirm`, {}, host.headers);
+    await request(`${base}/finish`, { expected: 1, stopped: started + 10, interrupted: false }, host.headers);
+    const cold = new BucketState();
+    expect((await cold.get<any>(roomPath(r.id))).takes).toHaveLength(1);
+    expect(await cold.get(participantPath(r.id, host.identity.participantId))).toMatchObject({ is_host: 1 });
+    expect(await cold.list(`chunks/${r.id}/${rid}/`)).toMatchObject([{ seq: 0, uploaded: 1 }]);
+    const source = await cold.get<any>(recordingPath(r.id, rid));
+    expect(source.expected).toBe(1); expect(source.stopped).toBe(started + 10);
+    expect(participantPresence('unknown').ready).toBe(0);
+  });
+  test('failed writes do not acknowledge or cache a take that was never persisted', async () => {
+    const r = await room(), host = await join(r, true);
+    rejectWrite = true;
+    expect((await request(`/rooms/${r.id}/control`, { action: 'start' }, host.headers)).status).toBe(503);
+    const durable = await new BucketState().get<any>(roomPath(r.id));
+    expect(durable.take).toBe(0); expect(durable.recording).toBe(0); expect(durable.takes).toEqual([]);
+    expect((await request(`/rooms/${r.id}/control`, { action: 'start' }, host.headers)).status).toBe(200);
+    expect((await state.get<any>(roomPath(r.id))).take).toBe(1);
+  });
+  test('stale metadata writers cannot silently overwrite bucket state', async () => {
+    const r = await room(), other = new BucketState();
+    const old = await other.get<any>(roomPath(r.id));
+    await state.put(roomPath(r.id), { ...old, name: 'Committed' });
+    await expect(other.put(roomPath(r.id), { ...old, name: 'Stale' })).rejects.toThrow('PreconditionFailed');
+    expect((await other.get<any>(roomPath(r.id))).name).toBe('Committed');
+  });
+  test('grants target only participant staging; replay cannot replace accepted originals', async () => {
+    const r = await room(), host = await join(r, true), guest = await join(r);
+    await request(`/rooms/${r.id}/control`, { action: 'start' }, host.headers);
+    const rid = crypto.randomUUID(), base = `/rooms/${r.id}/recordings/${rid}`;
+    await request(`/rooms/${r.id}/recordings`, { id: rid, take: 1, kind: 'av', mime: 'video/webm', started: Date.now() }, host.headers);
+    const count = signedKeys.length;
+    expect((await request(`${base}/chunks`, { seq: 0, size: 4, checksum: 'a'.repeat(64), key: 'another-participant' }, guest.headers)).status).toBe(403);
+    expect(signedKeys).toHaveLength(count);
+    await request(`${base}/chunks`, { seq: 0, size: 4, checksum: 'a'.repeat(64), key: '_state/v1/rooms' }, host.headers);
+    const chunk = (await state.get<any>(chunkPath(r.id, rid, 0)))!;
+    expect(signedKeys.at(-1)).toBe(chunk.upload_key);
+    expect(chunk.upload_key).toStartWith(`test/uploads/${r.id}/${host.identity.participantId}/${rid}/`);
+    expect(chunk.object_key).toStartWith('test/sessions/');
+    objects.set(chunk.upload_key, { size: 4, checksum: chunk.checksum });
+    await request(`${base}/chunks/0/confirm`, {}, host.headers);
+    objects.set(chunk.upload_key, { size: 99, checksum: 'bad' });
+    await request(`${base}/chunks/0/confirm`, {}, host.headers);
+    expect(objects.get(chunk.object_key)).toEqual({ size: 4, checksum: chunk.checksum });
+    expect((await (await request(`${base}/chunks`, { seq: 0, size: 4, checksum: chunk.checksum }, host.headers)).json() as any).uploaded).toBe(true);
+    expect(signedKeys).toHaveLength(count + 1);
+  });
+});
+
+
+test('a final manifest and concurrent chunk declaration cannot pass each other', async () => {
+  const r = await room(), host = await join(r, true);
+  await request(`/rooms/${r.id}/control`, { action: 'start' }, host.headers);
+  const rid = crypto.randomUUID(), started = Date.now(), base = `/rooms/${r.id}/recordings/${rid}`;
+  await request(`/rooms/${r.id}/recordings`, { id: rid, take: 1, kind: 'av', mime: 'video/webm', started }, host.headers);
+  const results = await Promise.all([
+    request(`${base}/finish`, { expected: 0, stopped: started + 10, interrupted: false }, host.headers),
+    request(`${base}/chunks`, { seq: 0, size: 4, checksum: 'a'.repeat(64) }, host.headers),
+  ]);
+  expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+  const cold = new BucketState(), source = (await cold.get<any>(recordingPath(r.id, rid)))!;
+  const chunks = await cold.list(`chunks/${r.id}/${rid}/`);
+  expect(source.expected === 0 ? chunks.length === 0 : chunks.length === 1).toBe(true);
+});
+
+
+test('a slow source publication does not block readiness or host stop', async () => {
+  const r = await room(), host = await join(r, true);
+  await request(`/rooms/${r.id}/control`, { action: 'start' }, host.headers);
+  const rid = crypto.randomUUID(), base = `/rooms/${r.id}/recordings/${rid}`;
+  await request(`/rooms/${r.id}/recordings`, { id: rid, take: 1, kind: 'av', mime: 'video/webm', started: Date.now() }, host.headers);
+  await request(`${base}/chunks`, { seq: 0, size: 4, checksum: 'a'.repeat(64) }, host.headers);
+  const chunk = (await state.get<any>(chunkPath(r.id, rid, 0)))!;
+  objects.set(chunk.upload_key, { size: 4, checksum: chunk.checksum });
+  let release!: () => void, entered!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const pending = new Promise<void>(resolve => { entered = resolve; });
+  beforePublish = async () => { entered(); await gate; };
+  const confirmation = request(`${base}/chunks/0/confirm`, {}, host.headers);
+  await pending;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const commands = Promise.all([
+      request(`/rooms/${r.id}/heartbeat`, { ready: true }, host.headers),
+      request(`/rooms/${r.id}/control`, { action: 'stop' }, host.headers),
+    ]);
+    const responses = await Promise.race([commands, new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('Source held the room lock')), 1000); })]);
+    expect(responses.map(r => r.status)).toEqual([200, 200]);
+  } finally { clearTimeout(timeout); beforePublish = undefined; release(); }
+  expect((await confirmation).status).toBe(200);
+});
+
+test('P2P vends short-lived TURN credentials without exposing the TURN key', async () => {
+  const { config } = await import('../../src/server/config');
+  const { callCredentials } = await import('../../src/server/calls');
+  const previous = { ...config };
+  Object.assign(config, { callProvider: 'p2p', turnKeyId: 'key-id', turnKeyToken: 'private-turn-key' });
+  try {
+    const r = await room(), host = await join(r, true);
+    const rr = (await state.get<any>(roomPath(r.id)))!, p = (await state.get<any>(participantPath(r.id, host.identity.participantId)))!;
+    const result = await callCredentials(rr, p, (async (url: string, options: any) => {
+      expect(url).toContain('/turn/keys/key-id/credentials/generate-ice-servers');
+      expect(options.headers.Authorization).toBe('Bearer private-turn-key');
+      expect(JSON.parse(options.body).ttl).toBe(21600);
+      return Response.json({ iceServers: [{ urls: ['turns:turn.cloudflare.com:443?transport=tcp'], username: 'short-lived-user', credential: 'short-lived-secret' }] });
+    }) as typeof fetch);
+    expect(result.provider).toBe('p2p'); expect(JSON.stringify(result)).not.toContain('private-turn-key');
+  } finally { Object.assign(config, previous); }
+});
+
+
+test('cold receipt reconstruction reads pages, while room auth remains fresh', async () => {
+  const room = crypto.randomUUID(), rid = crypto.randomUUID();
+  for (let page = 0; page < 3; page++) {
+    const rows: Record<string, unknown> = {};
+    for (let i = 0; i < 512; i++) { const seq = page * 512 + i; rows[seq] = { recording: rid, seq, uploaded: 1 }; }
+    records.set(`chunk-pages/${room}/${rid}/${String(page).padStart(8, '0')}`, { value: { rows }, etag: String(++revision) });
+  }
+  const cold = new BucketState(['admins/']), reads = jsonReads;
+  expect(await cold.list(`chunks/${room}/${rid}/`)).toHaveLength(1536);
+  expect(jsonReads - reads).toBe(3);
+  await cold.list(`chunks/${room}/${rid}/`);
+  expect(jsonReads - reads).toBe(3);
+  const session = `admins/${crypto.randomUUID()}`;
+  records.set(session, { value: { expires: Date.now() + 10000 }, etag: String(++revision) });
+  expect(await cold.get(session)).not.toBeNull();
+  records.delete(session);
+  expect(await cold.get(session)).toBeNull();
 });

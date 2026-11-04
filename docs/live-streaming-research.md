@@ -1,0 +1,15 @@
+# Deferred: peer-assisted live audience delivery
+
+Audience broadcasting is deferred from the capture/serverless implementation. Bucket VOD is out of scope.
+
+The relevant model is **peer-assisted segmented live delivery**: viewers exchange recent playable segments, contributing upload capacity as the audience grows. Peer5 is the remembered example; its technology became Microsoft's enterprise eCDN, where viewers help distribute live video. Enterprise-network savings do not establish an equivalent public-internet result. [Microsoft overview](https://learn.microsoft.com/en-us/ecdn/intro), [Peer5 product description](https://marketplace.microsoft.com/en-us/product/5292961.peer5_ecdn?tab=overview).
+
+**P2P Media Loader** is the main open-source candidate to evaluate. It integrates with Hls.js/Shaka for live HLS/DASH segment delivery over WebRTC DataChannels. Its FAQ requires consistent swarm/segment identities and an HTTP origin to introduce segments; without peers, delivery falls back to HTTP. It advises against production reliance on public trackers. This is a delivery layer, not the encoder/compositor/segmenter. [Project](https://github.com/Novage/p2p-media-loader), [FAQ](https://github.com/Novage/p2p-media-loader/blob/main/FAQ.md).
+
+**WebTorrent** cannot directly represent an indefinitely growing live recording: torrents are immutable. Its FAQ proposes a feed of short torrents as one possible live design, with a naive example around 10–20 seconds behind live. That supports investigating LiveTorrent-style feeds, but does not establish browser compatibility, a maintained implementation, or a latency guarantee. [WebTorrent FAQ](https://webtorrent.io/faq).
+
+**Cloudflare Realtime SFU** is the managed fan-out baseline. It forwards selected live tracks to subscribers, keeping presenter upload independent of audience count. The current canonical pricing page says SFU and TURN share the first 1,000 GB/month free, then $0.05/GB outbound; a swarm using TURN still spends relay bandwidth. [SFU overview](https://developers.cloudflare.com/realtime/sfu/), [pricing](https://developers.cloudflare.com/realtime/sfu/platform/pricing/).
+
+For Doubletake, keep local originals → private R2 independent. A separate program feed would require choosing host-side composition versus per-participant playback, producing valid initialization/media segments and keyframes, and defining a rolling live window. Existing MediaRecorder transport chunks are not promised independently decodable segments; the capture contract already requires preserving their ordered original byte stream. See [capture contract](capture-contract.md).
+
+Before implementation, measure startup/live delay, rebuffering, presenter and viewer upload, HTTP origin and TURN bytes, CPU/battery, mobile compatibility, late joining, and churn. Increased audience can improve available delivery capacity only when useful upload capacity and playback overlap increase. Design authenticated discovery, bounded upload sharing, segment integrity, seed/fallback, and teardown. A bounded live seed window could exist without permanent VOD; its necessity and hosting remain decisions for the issue.

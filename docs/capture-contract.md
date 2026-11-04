@@ -1,6 +1,6 @@
 # Capture → editor contract (v2)
 
-Capture is responsible for participants, takes, source segments, local buffering, ordered uploads, and recovery. It does not run transcription or enhancement. The backend's SQLite database is authoritative for uploaded sources; browser IndexedDB is authoritative for bytes awaiting upload.
+Capture is responsible for participants, takes, source segments, local buffering, ordered uploads, and recovery. It does not run transcription or enhancement. Private bucket metadata and accepted capture objects are authoritative for uploaded sources; browser IndexedDB is authoritative for bytes awaiting upload.
 
 `GET /api/rooms/:room/manifest` returns JSON to an authenticated host or participant. Hosts receive all source tracks; guests receive only their own. The result contains no management keys or participant secrets. Object keys are private bucket locators, not public URLs.
 
@@ -17,7 +17,7 @@ A recording includes its room/participant/take, MIME type, estimated start/stop,
 
 Each chunk includes `seq`, byte `size`, lowercase SHA-256 `checksum`, `object_key`, and `uploaded`. Concatenate exact bytes in sequence order. A MediaRecorder transport chunk is not necessarily an independently decodable clip. PCM object bytes have no WAV header; the download endpoint adds it.
 
-`complete` means the expected contiguous set of chunks has been confirmed in storage. Direct confirmation uses object size/client checksum metadata; processors needing independent byte integrity must hash actual downloads. `uploading` means the stopped source still lacks confirmations. `recording` means no final manifest has arrived; stale/disconnected clients can leave it in that state until recovery. `empty` is a finalized zero-chunk attempt, not usable media. An interrupted source may be complete in storage yet have a damaged video container.
+`complete` means the expected contiguous set of chunks has been confirmed in storage. Direct confirmation uses object size/client checksum metadata and a server-side copy into a protected capture prefix; processors needing independent byte integrity must hash actual downloads. `uploading` means the stopped source still lacks confirmations. `recording` means no final manifest has arrived; stale/disconnected clients can leave it in that state until recovery. `empty` is a finalized zero-chunk attempt, not usable media. An interrupted source may be complete in storage yet have a damaged video container.
 
 The manifest is a snapshot. Consume complete sources or poll until pending sources finish. A host ending a take does not guarantee every offline participant has stopped or uploaded. Preserve original source IDs and bytes through every downstream stage.
 

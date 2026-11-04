@@ -12,7 +12,14 @@
     "storage:check": "bun scripts/storage-check.ts",
     "storage:cors": "bun scripts/storage-cors.ts",
     "doctor": "bun scripts/doctor.ts",
-    "backup": "bun scripts/backup.ts"
+    "backup": "bun scripts/backup.ts",
+    "migrate:state": "bun scripts/migrate-state.ts",
+    "check:worker": "tsc --noEmit -p tsconfig.worker.json",
+    "build:worker": "bun run build && bun scripts/build-worker.ts",
+    "dev:worker": "bun run build && wrangler dev --port 8787",
+    "types:worker": "wrangler types src/worker/env.d.ts --strict-vars=false --include-runtime=false",
+    "test:worker": "bun run build:worker && node --experimental-strip-types tests/fixtures/worker-contract.ts",
+    "test:worker:browser": "bun run build:worker && RUN_BROWSER_CONTRACT=1 node --experimental-strip-types tests/fixtures/worker-contract.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "latest",
@@ -26,10 +33,13 @@
     "zod": "latest"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261104.1",
     "@playwright/test": "latest",
     "@tailwindcss/cli": "^4.3.3",
     "@types/bun": "latest",
+    "miniflare": "5.20261103.0-beta",
     "tailwindcss": "^4.3.3",
-    "typescript": "latest"
+    "typescript": "latest",
+    "wrangler": "^4.157.0"
   }
 }

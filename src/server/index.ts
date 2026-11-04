@@ -1,6 +1,11 @@
+import './static';
+import { mkdirSync } from 'node:fs';
 import { app } from './app';
-import { config, validateConfig } from './config';
+import { config, dataDir, validateConfig } from './config';
+import { state } from './state';
+mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 validateConfig();
+if (await Bun.file(`${dataDir}/studio.sqlite`).exists() && !await state.get('legacy-migration')) throw new Error('Legacy SQLite found. Stop the app and run bun scripts/migrate-state.ts before starting this version.');
 const server = Bun.serve({ port: config.port, hostname: config.host, fetch: app.fetch, idleTimeout: 120, maxRequestBodySize: config.maxChunkBytes });
 console.log(`Doubletake listening at ${server.url}`);
 const tlsCert = process.env.TLS_CERT_FILE, tlsKey = process.env.TLS_KEY_FILE;

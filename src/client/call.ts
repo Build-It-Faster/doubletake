@@ -1,6 +1,7 @@
+import type { Identity } from './local';
 import { Room, RoomEvent, Track } from 'livekit-client';
 import type { RTKParticipant } from '@cloudflare/realtimekit';
-export type CallCredentials = { provider: 'none' } | { provider: 'livekit'; url: string; token: string } | { provider: 'realtimekit'; token: string };
+export type CallCredentials = { provider: 'none' } | { provider: 'p2p'; iceServers: RTCIceServer[] } | { provider: 'livekit'; url: string; token: string } | { provider: 'realtimekit'; token: string };
 export type CallEvents = {
   status: (label: string, connected?: boolean) => void;
   participant: (id: string, name: string) => HTMLElement;
@@ -9,12 +10,17 @@ export type CallEvents = {
 };
 export interface StudioCall { disconnect(): Promise<void>; mute(kind: 'audio' | 'video', muted: boolean): void; }
 function play(element: HTMLMediaElement, events: CallEvents) { void element.play().catch(events.autoplay); }
-export async function connectStudioCall(credentials: CallCredentials, stream: MediaStream, events: CallEvents): Promise<StudioCall> {
+export async function connectStudioCall(credentials: CallCredentials, stream: MediaStream, events: CallEvents, identity?: Identity): Promise<StudioCall> {
   if (credentials.provider === 'none') {
     events.status('SOLO MODE');
     return { disconnect: async () => {}, mute: () => {} };
   }
   const clones = stream.getTracks().map(track => track.clone());
+  if (credentials.provider === 'p2p') {
+    if (!identity) { clones.forEach(t => t.stop()); throw new Error('Participant identity required'); }
+    const { connectP2P } = await import('./p2p');
+    return connectP2P(credentials.iceServers, new MediaStream(clones), events, identity);
+  }
   if (credentials.provider === 'livekit') {
     const room = new Room({ adaptiveStream: true, dynacast: true, publishDefaults: { simulcast: false, videoEncoding: { maxBitrate: 1000000, maxFramerate: 24 }, stopMicTrackOnMute: false } });
     room.on(RoomEvent.TrackSubscribed, (track, _publication, p) => {

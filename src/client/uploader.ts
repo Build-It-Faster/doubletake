@@ -54,6 +54,7 @@ export class Uploader {
       const checksum = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
       const signed = await api(`${base}/${rec.id}/chunks`, { ...opts, body: { seq: chunk.seq, size: chunk.blob.size, checksum } });
       if (!signed.uploaded) {
+        if (signed.relay) this.useProxy = true;
         if (!this.useProxy) {
           try {
             const response = await fetch(signed.url, { method: 'PUT', headers: signed.headers, body: chunk.blob, signal: AbortSignal.timeout(120000) });

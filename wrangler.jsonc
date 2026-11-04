@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "doubletake",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-03",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "r2_buckets": [{ "binding": "CAPTURE_BUCKET", "bucket_name": "doubletake-capture" }],
+  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "RoomCoordinator" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RoomCoordinator"] }],
+  "observability": { "enabled": true, "head_sampling_rate": 0.1 },
+  "vars": {
+    "APP_ORIGIN": "http://localhost:8787",
+    "CALL_PROVIDER": "p2p",
+    "LOCAL_RELAY_ONLY": "true",
+    "S3_PREFIX": "doubletake/",
+    "S3_BUCKET": "doubletake-capture",
+    "S3_REGION": "auto",
+    "S3_ENDPOINT": "https://ACCOUNT_ID.r2.cloudflarestorage.com"
+  }
+}

@@ -14,7 +14,7 @@ COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production
 COPY --from=build /app/dist ./dist
 COPY src/server ./src/server
-COPY scripts/backup.ts scripts/doctor.ts ./scripts/
+COPY scripts/backup.ts scripts/doctor.ts scripts/migrate-state.ts ./scripts/
 RUN mkdir /app/data && chown bun:bun /app/data
 USER bun
 ENV HOST=0.0.0.0 PORT=3000 DATA_DIR=/app/data

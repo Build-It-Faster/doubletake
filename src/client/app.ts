@@ -39,6 +39,7 @@ const roomId = location.pathname.match(/^\/studio\/([a-f0-9-]+)(?:\/takes)?$/)?.
 let identity: Identity | undefined;
 let reviewIdentity: Identity | undefined;
 let authenticatedHost = false;
+let remuxAvailable = false;
 let currentView: 'studio' | 'takes' = location.pathname.endsWith('/takes') ? 'takes' : 'studio';
 let localSnapshot: LocalRecording[] = [];
 let reviewTimer: ReturnType<typeof setTimeout> | undefined;
@@ -137,7 +138,7 @@ async function loadRooms() {
 async function home() {
   show('home');
   const config = await api('/config');
-  authenticatedHost = config.authenticated;
+  authenticatedHost = config.authenticated; remuxAvailable = config.remuxAvailable === true;
   show('auth-gate', !config.authenticated); show('session-index', config.authenticated);
   show('google-login', !config.authenticated && config.googleConfigured);
   show('login-form', !config.authenticated && config.passwordConfigured); show('create-form', config.authenticated); show('logout', config.authenticated);
@@ -202,7 +203,7 @@ async function connectCall() {
     const i = identity;
     const credentials = await api(`${roomPath(i)}/call`, { method: 'POST', identity: i, body: {} });
     if (!joined || !localStream) return;
-    const next = await connectStudioCall(credentials, localStream, { status: callStatus, participant: tile, removed: id => document.getElementById(`tile-${id}`)?.remove(), autoplay: () => notice('Click inside the studio to enable guest audio.') });
+    const next = await connectStudioCall(credentials, localStream, { status: callStatus, participant: tile, removed: id => document.getElementById(`tile-${id}`)?.remove(), autoplay: () => notice('Click inside the studio to enable guest audio.') }, identity);
     if (!joined) { await next.disconnect(); return; }
     call = next;
   } finally { connecting = false; }
@@ -413,7 +414,7 @@ function renderTracks() {
         const source = r.local ? waiting ? `On this device · ${size(waiting)} awaiting upload` : r.status === 'complete' ? 'Local + uploaded' : 'On this device' : r.status === 'complete' ? 'Uploaded original' : '';
         const sameKind = tracks.filter(t => t.kind === r.kind);
         const segment = sameKind.length > 1 ? ` · segment ${sameKind.findIndex(t => t.id === r.id) + 1}` : '';
-        return `<div class="track-row"><span class="track-type">${kind}</span><div class="track-info"><strong>${kind === 'WAV' ? 'Original microphone' : kind === 'Video' ? 'Original camera & audio' : 'Original audio'}${segment}</strong><small>${duration(r)}${source ? ` · ${source}` : ''}</small></div><span class="track-status ${r.status === 'complete' ? 'complete' : ''}">${escape(assetState(r))}</span><div class="track-actions">${local || cloud ? `<button class="secondary" data-play="${r.id}">Play ${kind}</button><details class="asset-options" data-asset-options="${r.id}"><summary>More</summary><div>${local ? `<button class="text-button" data-local-preview="${r.id}">Play local copy</button><button class="text-button" data-local="${r.id}">Save local copy</button>` : ''}${cloud ? `<button class="text-button" data-bucket-preview="${r.id}">Play uploaded original</button><button class="text-button" data-download="${r.id}">Download original</button>${r.kind === 'av' ? `<button class="text-button" data-finalize="${r.id}">Prepare MKV</button>` : ''}` : ''}</div></details>` : ''}</div></div>`;
+        return `<div class="track-row"><span class="track-type">${kind}</span><div class="track-info"><strong>${kind === 'WAV' ? 'Original microphone' : kind === 'Video' ? 'Original camera & audio' : 'Original audio'}${segment}</strong><small>${duration(r)}${source ? ` · ${source}` : ''}</small></div><span class="track-status ${r.status === 'complete' ? 'complete' : ''}">${escape(assetState(r))}</span><div class="track-actions">${local || cloud ? `<button class="secondary" data-play="${r.id}">Play ${kind}</button><details class="asset-options" data-asset-options="${r.id}"><summary>More</summary><div>${local ? `<button class="text-button" data-local-preview="${r.id}">Play local copy</button><button class="text-button" data-local="${r.id}">Save local copy</button>` : ''}${cloud ? `<button class="text-button" data-bucket-preview="${r.id}">Play uploaded original</button><button class="text-button" data-download="${r.id}">Download original</button>${r.kind === 'av' && remuxAvailable ? `<button class="text-button" data-finalize="${r.id}">Prepare MKV</button>` : ''}` : ''}</div></details>` : ''}</div></div>`;
       }).join('')}</section>`;
     }).join('') : '<p class="hint">Waiting for participant recordings to arrive.</p>'}</article>`;
   }).join('') : '<div class="empty-state"><h3>No takes yet</h3><p>Record in the studio. Your takes will appear here.</p><button class="secondary" data-show-studio>Go to studio</button></div>';

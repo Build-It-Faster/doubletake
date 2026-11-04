@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": [
+      "ES2022"
+    ],
+    "types": [
+      "bun",
+      "@cloudflare/workers-types"
+    ]
+  },
+  "include": [
+    "src/worker",
+    "src/server"
+  ],
+  "exclude": [
+    "src/server/index.ts",
+    "src/server/static.ts"
+  ]
+}

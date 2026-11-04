@@ -1,0 +1,10 @@
+import { serveStatic } from 'hono/bun';
+import { app } from './app';
+app.use('/app.js', serveStatic({ root: './dist' }));
+app.use('/style.css', serveStatic({ root: './dist' }));
+app.get('/sw.js', c => { c.header('Cache-Control', 'no-cache'); return serveStatic({ path: './dist/sw.js' })(c, async () => {}); });
+app.use('/mic-meter-worklet.js', serveStatic({ root: './dist' }));
+app.use('/pcm-worklet.js', serveStatic({ root: './dist' }));
+app.get('/', serveStatic({ path: './dist/index.html' }));
+app.get('/studio/:room/takes', serveStatic({ path: './dist/index.html' }));
+app.get('/studio/:room', serveStatic({ path: './dist/index.html' }));
