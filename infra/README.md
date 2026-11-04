@@ -54,7 +54,7 @@ Workers and Durable Objects have metered requests/compute; R2 has operation/stor
 
 ## Spend cutoffs
 
-`budget.tf` manages the documented [Spend Policies API](https://developers.cloudflare.com/api/resources/billing/subresources/spend_policies/methods/create/), including version-aware updates and deletion. Supply the billing token privately through `TF_VAR_billing_api_token` and configure `spend_limits_cents = { workers = 500, durable_objects = 500 }` for separate $5 account-wide product cutoffs. This affects other Workers in the same account too. Billing balances and enforcement are asynchronous; it is not an exact $10 maximum invoice. R2, TURN, and fixed subscription fees are outside these policies.
+`budget.tf` manages the documented [Spend Policies API](https://developers.cloudflare.com/api/resources/billing/subresources/spend_policies/methods/create/), including version-aware updates and deletion. Supply the billing token privately through `TF_VAR_billing_api_token` and configure `spend_limits_cents = { workers = 500, durable_objects = 500 }` for separate $5 account-wide product cutoffs. This affects other Workers in the same account too. Billing balances and enforcement are asynchronous; it is not an exact $10 maximum invoice. R2 and TURN are outside the supported product scope. Usage blocks do not cancel fixed subscription fees; the documented balance calculation does not specify their inclusion.
 
 Spend Policies API access depends on beta eligibility. Verify access and enforcement before relying on spend limits.
 
