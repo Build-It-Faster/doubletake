@@ -2,7 +2,7 @@ import { runtime } from './runtime';
 import { getJSON, putJSON, removeJSON, listJSON } from './storage';
 
 export type Take = { take: number; started: number; stopped: number | null };
-export type RoomRow = { id: string; name: string; host_hash: string; guest_hash: string; created: number; take: number; recording: number; started: number | null; closed: number; invite_expires: number; takes: Take[] };
+export type RoomRow = { owner_id?: string; id: string; name: string; host_hash: string; guest_hash: string; created: number; take: number; recording: number; started: number | null; closed: number; invite_expires: number; takes: Take[] };
 export type ParticipantRow = { id: string; room: string; name: string; token_hash: string; is_host: number };
 export type RecordingRow = { id: string; room: string; participant: string; take: number; kind: string; mime: string; sample_rate: number | null; started: number; stopped: number | null; expected: number | null; status: string; interrupted: number };
 export type ChunkRow = { recording: string; seq: number; size: number; checksum: string; object_key: string; upload_key: string; uploaded: number };

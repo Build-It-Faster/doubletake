@@ -5,7 +5,7 @@ const origin = 'http://127.0.0.1:8799';
 const mf = new Miniflare(convertV4MiniflareOptions({ name: 'doubletake-test', port: 8799,
   modules: true, scriptPath: '.worker-build/index.js', compatibilityDate: '2026-11-03', compatibilityFlags: ['nodejs_compat'],
   durableObjects: { ROOMS: { className: 'RoomCoordinator', useSQLite: true } }, r2Buckets: ['CAPTURE_BUCKET'],
-  bindings: { APP_ORIGIN: origin, HOST_PASSWORD: 'worker-contract-password', CALL_PROVIDER: 'p2p', S3_PREFIX: 'contract/', S3_BUCKET: 'bucket', S3_REGION: 'auto', S3_ENDPOINT: 'https://storage.test', S3_ACCESS_KEY_ID: 'test-key', S3_SECRET_ACCESS_KEY: 'test-secret' },
+  bindings: { AUTH_PROVIDER: 'legacy', APP_ORIGIN: origin, HOST_PASSWORD: 'worker-contract-password', CALL_PROVIDER: 'p2p', S3_PREFIX: 'contract/', S3_BUCKET: 'bucket', S3_REGION: 'auto', S3_ENDPOINT: 'https://storage.test', S3_ACCESS_KEY_ID: 'test-key', S3_SECRET_ACCESS_KEY: 'test-secret' },
 }));
 try {
   const request = async (path: string, body?: unknown, headers: Record<string, string> = {}) => mf.dispatchFetch(`${origin}/api${path}`, { method: body === undefined ? 'GET' : 'POST', headers: { Origin: origin, ...headers, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -132,3 +132,4 @@ try {
     } finally { await browser.close(); }
   }
 } finally { await mf.dispose(); }
+await (await import('./clerk-worker-contract.ts')).clerkWorkerContract();

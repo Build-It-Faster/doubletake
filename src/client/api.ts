@@ -1,11 +1,29 @@
 import type { Identity } from './local';
+let hostToken: (() => Promise<string | null>) | undefined;
+let tokenInFlight: Promise<string | null> | undefined;
+export const setHostToken = (get: () => Promise<string | null>) => { hostToken = get; tokenInFlight = undefined; };
+async function availableHostToken() {
+  if (!hostToken) return null;
+  if (!tokenInFlight) {
+    const task = Promise.resolve().then(hostToken).catch(() => null);
+    tokenInFlight = task;
+    void task.finally(() => { if (tokenInFlight === task) tokenInFlight = undefined; });
+  }
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    // Clerk downtime must not strand accountless uploads or room presence.
+    return await Promise.race([tokenInFlight, new Promise<null>(resolve => { timeout = setTimeout(() => resolve(null), 1000); })]);
+  } finally { clearTimeout(timeout); }
+}
 export async function api<T = any>(path: string, options: { method?: string; body?: unknown; identity?: Identity } = {}): Promise<T> {
   const headers: Record<string, string> = {};
   if (options.body !== undefined) headers['Content-Type'] = 'application/json';
   if (options.identity) {
-    headers.Authorization = `Bearer ${options.identity.token}`;
+    headers['X-Participant-Token'] = options.identity.token;
     headers['X-Participant-Id'] = options.identity.participantId;
   }
+  const token = await availableHostToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
   const response = await fetch(`/api${path}`, { method: options.method || 'GET', headers, body: options.body === undefined ? undefined : JSON.stringify(options.body), signal: AbortSignal.timeout(20000) });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);

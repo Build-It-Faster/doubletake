@@ -5,6 +5,8 @@ import { getCookie, deleteCookie } from 'hono/cookie';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { createGoogleAuth, googleConfigured, issueSession } from './auth';
+import { hostIdentity, clerkConfigured } from './host-auth';
+import { contentSecurityPolicy } from './security';
 import { callCredentials, callConfigured } from './calls';
 import { config, secret, hash, equal } from './config';
 import { state, exclusive, refreshStatus, participantPresence, reportPresence, roomPath, participantPath, recordingPath, chunkPath, roomRecordings, roomParticipants, recordingChunks, type RoomRow, type ParticipantRow, type RecordingRow, type ChunkRow } from './state';
@@ -40,7 +42,7 @@ app.use('*', async (c, next) => {
   c.header('X-Content-Type-Options', 'nosniff');
   c.header('X-Frame-Options', 'DENY');
   c.header('Permissions-Policy', 'camera=(self), microphone=(self)');
-  c.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https: wss: ws:; media-src 'self' blob:; img-src 'self' data:; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+  c.header('Content-Security-Policy', contentSecurityPolicy(config.authProvider === 'clerk' ? config.clerkPublishableKey : '', !config.serverless));
   if (c.req.path.startsWith('/api')) c.header('Cache-Control', 'no-store');
   if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method)) {
     const origin = c.req.header('Origin');
@@ -49,7 +51,8 @@ app.use('*', async (c, next) => {
   }
   await next();
 });
-async function isAdmin(c: any) {
+async function isAdmin(c: Context) {
+  if (config.authProvider === 'clerk') return !!await hostIdentity(c);
   const token = getCookie(c, 'studio_admin');
   const session = token ? await state.get<{ expires: number }>(`admins/${hash(token)}`) : null;
   return !!session && session.expires > Date.now();
@@ -58,13 +61,21 @@ async function admin(c: any) { if (!await isAdmin(c)) fail('Host login required'
 export async function participant(c: any, room: string): Promise<ParticipantRow> {
   const participantId = c.req.header('X-Participant-Id') || '';
   if (!id.safeParse(participantId).success) fail('Participant authorization required', 401);
-  const token = c.req.header('Authorization')?.replace(/^Bearer /, '') || '';
+  const token = c.req.header('X-Participant-Token') || c.req.header('Authorization')?.replace(/^Bearer /, '') || '';
   const p = await state.get<ParticipantRow>(participantPath(room, participantId));
   if (!p || !equal(p.token_hash, hash(token))) fail('Participant authorization required', 401);
   return p;
 }
-async function host(c: any, room: string) { if (!await isAdmin(c) && !(await participant(c, room)).is_host) fail('Only the host can control recording', 403); }
-async function member(c: any, room: string) { if (!await isAdmin(c)) await participant(c, room); }
+async function isRoomOwner(c: Context, room: string) {
+  if (config.authProvider !== 'clerk') return isAdmin(c);
+  const user = await hostIdentity(c);
+  return !!user && (await roomById(room)).owner_id === user.id;
+}
+async function host(c: Context, room: string) {
+  if (config.authProvider === 'clerk') { if (!await isRoomOwner(c, room)) fail('Only the signed-in studio owner can control this session', 403); }
+  else if (!await isAdmin(c) && !(await participant(c, room)).is_host) fail('Only the host can control recording', 403);
+}
+async function member(c: Context, room: string) { if (!await isRoomOwner(c, room)) await participant(c, room); }
 async function recording(c: any) {
   const rec = await state.get<RecordingRow>(recordingPath(c.req.param('room'), c.req.param('recording')));
   if (!rec) fail('Recording not found', 404);
@@ -91,10 +102,12 @@ app.use('/api/rooms/:room/*', async (c, next) => {
   return exclusive(`room:${c.req.param('room')}`, next);
 });
 app.get('/api/health', c => c.json({ ok: true }));
-app.get('/api/config', async c => c.json({ authenticated: await isAdmin(c), passwordConfigured: !!config.hostPassword, googleConfigured: googleConfigured(), callProvider: config.callProvider, callConfigured: callConfigured(), remuxAvailable: !config.serverless, maxParticipants: config.maxParticipants, maxChunkBytes: config.maxChunkBytes }));
+app.get('/api/config', async c => c.json({ authenticated: await isAdmin(c), authProvider: config.authProvider, clerkPublishableKey: config.authProvider === 'clerk' ? config.clerkPublishableKey : '', clerkConfigured: clerkConfigured(), passwordConfigured: config.authProvider === 'legacy' && !!config.hostPassword, googleConfigured: config.authProvider === 'legacy' && googleConfigured(), callProvider: config.callProvider, callConfigured: callConfigured(), remuxAvailable: !config.serverless, maxParticipants: config.maxParticipants, maxChunkBytes: config.maxChunkBytes }));
+app.use('/api/auth/google/*', async (c, next) => { if (config.authProvider !== 'legacy') fail('Use Clerk to sign in', 404); await next(); });
 app.route('/api/auth/google', createGoogleAuth());
 app.get('/api/time', c => c.json({ now: Date.now() }));
 app.post('/api/login', async c => {
+  if (config.authProvider !== 'legacy') fail('Use Clerk to sign in', 401);
   if (!config.hostPassword) fail('Set HOST_PASSWORD in .env before creating studios.', 503);
   const ip = c.req.header('x-forwarded-for')?.split(',')[0] || 'local';
   if (loginAttempts.size > 10000) { for (const [key, value] of loginAttempts) if (value.reset < Date.now()) loginAttempts.delete(key); }
@@ -115,7 +128,8 @@ app.post('/api/logout', async c => {
 app.get('/api/storage', async c => { await admin(c); if (!runtime()?.bucket) await storage(); return c.json({ configured: true }); });
 app.get('/api/rooms', async c => {
   await admin(c);
-  const rooms = (await state.list<RoomRow>('rooms/')).sort((a, b) => b.created - a.created).slice(0, 100);
+  const user = await hostIdentity(c);
+  const rooms = (await state.list<RoomRow>('rooms/')).filter(room => config.authProvider !== 'clerk' || room.owner_id === user?.id).sort((a, b) => b.created - a.created).slice(0, 100);
   return c.json(await Promise.all(rooms.map(async r => {
     const recordings = await Promise.all((await roomRecordings(r.id)).map(refreshStatus));
     return { id: r.id, name: r.name, created: r.created, take: r.take, recording: r.recording, closed: r.closed, pending_recordings: recordings.filter(x => !['complete', 'empty'].includes(x.status)).length, complete_recordings: recordings.filter(x => x.status === 'complete').length };
@@ -125,7 +139,7 @@ app.post('/api/rooms', async c => {
   await admin(c);
   const { name } = z.object({ name: z.string().trim().min(1).max(100) }).parse(await c.req.json());
   const room = crypto.randomUUID(), hostToken = secret(), guestToken = secret();
-  await state.put<RoomRow>(roomPath(room), { id: room, name, host_hash: hash(hostToken), guest_hash: hash(guestToken), created: Date.now(), take: 0, recording: 0, started: null, closed: 0, invite_expires: Date.now() + 86400000, takes: [] });
+  await state.put<RoomRow>(roomPath(room), { ...(config.authProvider === 'clerk' ? { owner_id: (await hostIdentity(c))!.id } : {}), id: room, name, host_hash: hash(hostToken), guest_hash: hash(guestToken), created: Date.now(), take: 0, recording: 0, started: null, closed: 0, invite_expires: Date.now() + 86400000, takes: [] });
   return c.json({ id: room, hostToken, guestToken }, 201);
 });
 app.post('/api/rooms/:room/invite', async c => {
@@ -135,13 +149,14 @@ app.post('/api/rooms/:room/invite', async c => {
   return c.json({ token, expires });
 });
 app.post('/api/rooms/:room/host-link', async c => {
-  await admin(c);
+  await host(c, c.req.param('room'));
   const room = await roomById(c.req.param('room')), token = secret();
   await state.put(roomPath(room.id), { ...room, host_hash: hash(token) });
   return c.json({ token });
 });
 app.post('/api/rooms/:room/join', async c => {
-  const room = await roomById(c.req.param('room'));
+  let room = await roomById(c.req.param('room'));
+  const clerkUser = await hostIdentity(c);
   const input = z.object({ name: z.string().trim().min(1).max(60), capability: z.string().max(160).optional(), resume: credential.optional() }).parse(await c.req.json());
   let p: ParticipantRow | null = null;
   const token = input.resume?.token || secret();
@@ -149,10 +164,17 @@ app.post('/api/rooms/:room/join', async c => {
   if (input.resume) {
     p = await state.get<ParticipantRow>(participantPath(room.id, input.resume.participantId));
     if (!p || !equal(p.token_hash, hash(token))) fail('Saved participant credentials are invalid', 401);
+    if (config.authProvider === 'clerk' && p.is_host) {
+      if (!clerkUser || room.owner_id && room.owner_id !== clerkUser.id) fail('Sign in as this studio’s owner to rejoin as host', 401);
+      if (!room.owner_id) { room = { ...room, owner_id: clerkUser.id }; await state.put(roomPath(room.id), room); }
+    }
     if (room.closed && !p.is_host) fail('This studio is closed. Your saved uploads can still finish.', 403);
   } else {
     const capabilityHash = hash(input.capability || '');
-    const isHost = equal(room.host_hash, capabilityHash) || await isAdmin(c);
+    const isHost = config.authProvider === 'clerk'
+      ? !!clerkUser && (room.owner_id === clerkUser.id || !room.owner_id && equal(room.host_hash, capabilityHash))
+      : equal(room.host_hash, capabilityHash) || await isAdmin(c);
+    if (isHost && config.authProvider === 'clerk' && !room.owner_id) { room = { ...room, owner_id: clerkUser!.id }; await state.put(roomPath(room.id), room); }
     if (!isHost && (room.closed || room.invite_expires < Date.now())) fail('This invitation has expired or the studio is closed.', 403);
     if (!isHost && !equal(room.guest_hash, capabilityHash)) fail('This invitation is invalid or expired', 403);
     if (active.length >= config.maxParticipants) fail('This studio supports four active participants', 409);
@@ -196,7 +218,7 @@ app.get('/api/rooms/:room', async c => {
     const chunks = await recordingChunks(room.id, r.id), uploaded = chunks.filter(c => c.uploaded);
     return { ...await refreshStatus(r), name: participants.find(p => p.id === r.participant)?.name, bytes: uploaded.reduce((n, c) => n + c.size, 0), uploaded: uploaded.length };
   }));
-  return c.json({ id: room.id, name: room.name, take: room.take, recording: !!room.recording, started: room.started, closed: !!room.closed, takes: [...room.takes].reverse(), participants, recordings });
+  return c.json({ canManage: config.authProvider === 'clerk' ? await isRoomOwner(c, room.id) : !!(await isAdmin(c) || (await participant(c, room.id)).is_host), id: room.id, name: room.name, take: room.take, recording: !!room.recording, started: room.started, closed: !!room.closed, takes: [...room.takes].reverse(), participants, recordings });
 });
 app.post('/api/rooms/:room/heartbeat', async c => {
   const p = await participant(c, c.req.param('room'));
@@ -294,7 +316,7 @@ async function ticketFor(room: string, recording: string, exportId: string | nul
 app.post('/api/rooms/:room/recordings/:recording/download', async c => {
   await member(c, c.req.param('room'));
   const rec = await recording(c);
-  if (!await isAdmin(c)) { const p = await participant(c, rec.room); if (!p.is_host && p.id !== rec.participant) fail('Only the host can download another participant’s originals', 403); }
+  if (!await isRoomOwner(c, rec.room)) { const p = await participant(c, rec.room); if ((config.authProvider === 'clerk' || !p.is_host) && p.id !== rec.participant) fail('Only the host can download another participant’s originals', 403); }
   if (rec.status !== 'complete') fail('Wait for all recording chunks to upload', 409);
   const { finalized, preview } = z.object({ finalized: z.boolean().optional(), preview: z.boolean().optional() }).parse(await c.req.json());
   if (finalized && rec.kind === 'av') {
@@ -309,7 +331,7 @@ app.get('/api/rooms/:room/exports/:job', async c => {
   await member(c, c.req.param('room'));
   const job = getJob(c.req.param('job'));
   if (!job || job.room !== c.req.param('room')) fail('Export not found', 404);
-  if (!await isAdmin(c)) { const p = await participant(c, job.room); const rec = (await state.get<RecordingRow>(recordingPath(job.room, job.recording)))!; if (!p.is_host && p.id !== rec.participant) fail('Only the host can download another participant’s originals', 403); }
+  if (!await isRoomOwner(c, job.room)) { const p = await participant(c, job.room); const rec = (await state.get<RecordingRow>(recordingPath(job.room, job.recording)))!; if ((config.authProvider === 'clerk' || !p.is_host) && p.id !== rec.participant) fail('Only the host can download another participant’s originals', 403); }
   if (job.status !== 'complete') return c.json({ status: job.status, error: job.error });
   const ticket = await ticketFor(job.room, job.recording, job.id);
   return c.json({ status: job.status, url: `/api/downloads/${ticket}` });
@@ -345,8 +367,8 @@ app.get('/api/previews/:ticket', c => serveMedia(c, true));
 app.get('/api/rooms/:room/manifest', async c => {
   await member(c, c.req.param('room'));
   const room = await roomById(c.req.param('room'));
-  const p = await isAdmin(c) ? undefined : await participant(c, room.id);
-  const recordings = (await roomRecordings(room.id)).sort((a, b) => a.started - b.started).filter(r => !p || p.is_host || r.participant === p.id);
+  const p = await isRoomOwner(c, room.id) ? undefined : await participant(c, room.id);
+  const recordings = (await roomRecordings(room.id)).sort((a, b) => a.started - b.started).filter(r => !p || config.authProvider === 'legacy' && p.is_host || r.participant === p.id);
   const takes = room.takes;
   const participants = (await roomParticipants(room.id)).map(p => ({ id: p.id, name: p.name, is_host: p.is_host }));
   const sources = await Promise.all(recordings.map(async r => {

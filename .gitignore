@@ -19,3 +19,9 @@ infra/*.tfstate*
 infra/*.tfvars
 !infra/example.tfvars
 infra/*.tfplan
+
+# Separate optional Clerk settings state uses the same secret handling.
+infra/clerk-settings/.terraform/
+infra/clerk-settings/*.tfstate*
+infra/clerk-settings/*.tfvars
+infra/clerk-settings/*.tfplan

@@ -7,6 +7,10 @@ const defaults = {
   origin: process.env.APP_ORIGIN || 'http://localhost:3000',
   allowedOrigins: (process.env.APP_ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean),
   hostPassword: process.env.HOST_PASSWORD || '',
+  authProvider: process.env.AUTH_PROVIDER || 'clerk',
+  clerkPublishableKey: process.env.CLERK_PUBLISHABLE_KEY || '',
+  clerkSecretKey: process.env.CLERK_SECRET_KEY || '',
+  clerkJwtKey: process.env.CLERK_JWT_KEY || '',
   livekitUrl: process.env.LIVEKIT_URL || 'ws://localhost:7880',
   livekitKey: process.env.LIVEKIT_API_KEY || 'devkey',
   livekitSecret: process.env.LIVEKIT_API_SECRET || 'secret',
@@ -26,7 +30,7 @@ const defaults = {
 };
 export const config = new Proxy(defaults, { get: (target, key: keyof typeof defaults) => runtime()?.config[key] ?? target[key] });
 export function workerConfig(variables: Record<string, string | undefined>) {
-  return { ...defaults, serverless: true, hostPassword: variables.HOST_PASSWORD || '', origin: variables.APP_ORIGIN || '', allowedOrigins: (variables.APP_ALLOWED_ORIGINS || '').split(',').filter(Boolean), callProvider: variables.CALL_PROVIDER || 'p2p', turnKeyId: variables.TURN_KEY_ID || '', turnKeyToken: variables.TURN_KEY_TOKEN || '', cloudflareAccount: variables.CLOUDFLARE_ACCOUNT_ID || '', cloudflareApp: variables.REALTIMEKIT_APP_ID || '', cloudflareToken: variables.CLOUDFLARE_API_TOKEN || '', cloudflarePreset: variables.REALTIMEKIT_PRESET || 'group_call_participant', googleClientId: variables.GOOGLE_CLIENT_ID || '', googleClientSecret: variables.GOOGLE_CLIENT_SECRET || '', hostEmails: (variables.HOST_EMAILS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean), maxChunkBytes: 8 * 1024 * 1024 };
+  return { ...defaults, serverless: true, authProvider: variables.AUTH_PROVIDER || 'clerk', clerkPublishableKey: variables.CLERK_PUBLISHABLE_KEY || '', clerkSecretKey: variables.CLERK_SECRET_KEY || '', clerkJwtKey: variables.CLERK_JWT_KEY || '', hostPassword: variables.HOST_PASSWORD || '', origin: variables.APP_ORIGIN || '', allowedOrigins: (variables.APP_ALLOWED_ORIGINS || '').split(',').filter(Boolean), callProvider: variables.CALL_PROVIDER || 'p2p', turnKeyId: variables.TURN_KEY_ID || '', turnKeyToken: variables.TURN_KEY_TOKEN || '', cloudflareAccount: variables.CLOUDFLARE_ACCOUNT_ID || '', cloudflareApp: variables.REALTIMEKIT_APP_ID || '', cloudflareToken: variables.CLOUDFLARE_API_TOKEN || '', cloudflarePreset: variables.REALTIMEKIT_PRESET || 'group_call_participant', googleClientId: variables.GOOGLE_CLIENT_ID || '', googleClientSecret: variables.GOOGLE_CLIENT_SECRET || '', hostEmails: (variables.HOST_EMAILS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean), maxChunkBytes: 8 * 1024 * 1024 };
 }
 export function secret() { return crypto.randomUUID() + crypto.randomUUID(); }
 export function hash(value: string) { return createHash('sha256').update(value).digest('hex'); }
@@ -40,6 +44,7 @@ export function validateConfig() {
     if (extra.origin !== value || !['http:', 'https:'].includes(extra.protocol)) throw new Error('APP_ALLOWED_ORIGINS must contain exact HTTP(S) origins without paths or trailing slashes.');
   }
   if (!['livekit', 'realtimekit', 'p2p', 'none'].includes(config.callProvider)) throw new Error('CALL_PROVIDER must be p2p, livekit, realtimekit, or none.');
+  if (!['clerk', 'legacy'].includes(config.authProvider)) throw new Error('AUTH_PROVIDER must be clerk or legacy.');
   const googleFields = [config.googleClientId, config.googleClientSecret, config.hostEmails.length];
   if (googleFields.some(Boolean) && !googleFields.every(Boolean)) throw new Error('Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and HOST_EMAILS together.');
   if (config.origin.startsWith('https:') && config.hostPassword === 'replace-with-a-long-random-password') throw new Error('Replace the example host password or disable password login.');

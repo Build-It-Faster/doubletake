@@ -4,11 +4,11 @@
 <meta name="description" content="Choose a session, record together, and check your takes."><title>Doubletake</title>
 <link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script>
 </head><body>
-<header class="topbar"><a class="brand" href="/" aria-label="Doubletake home"><span class="brand-icon" aria-hidden="true">Ⅱ</span> doubletake</a><a id="nav-sessions" class="text-button" href="/">Sessions</a></header>
+<header class="topbar"><a class="brand" href="/" aria-label="Doubletake home"><span class="brand-icon" aria-hidden="true">Ⅱ</span> doubletake</a><div id="host-profile"></div><button id="host-sign-in" class="text-button" hidden>Host sign-in</button><a id="nav-sessions" class="text-button" href="/">Sessions</a></header>
 <div id="notice" role="status" class="notice" hidden><span id="notice-message"></span><button id="notice-close" type="button" aria-label="Dismiss notification">✕</button></div>
 <main id="home" hidden>
   <div class="page-heading"><h1>Sessions</h1><button id="logout" class="text-button" hidden>Sign out</button></div>
-  <section id="auth-gate" class="auth-gate" hidden><h2>Host sign-in</h2><div id="google-login" hidden><a class="primary google-button" href="/api/auth/google/start">Continue with Google</a></div>
+  <section id="auth-gate" class="auth-gate" hidden><h2>Host sign-in</h2><div id="clerk-login" hidden><button id="clerk-sign-in" class="primary">Sign in</button> <button id="clerk-sign-up" class="secondary">Create account</button><p class="hint">Guests can enter directly through their invitation.</p></div><div id="google-login" hidden><a class="primary google-button" href="/api/auth/google/start">Continue with Google</a></div>
   <form id="login-form" hidden><label for="password">Host password</label><div class="input-row"><input id="password" type="password" autocomplete="current-password" required placeholder="Your studio password"><button class="primary">Unlock studio</button></div><p class="hint" id="login-hint">Guests can enter directly through their invitation.</p></form><p id="auth-message" class="hint" hidden></p></section>
   <form id="create-form" class="new-session" hidden><label for="room-name">Session name</label><div class="input-row"><input id="room-name" maxlength="100" required placeholder="Name your next session"><button class="primary">Create session</button></div></form>
   <section id="session-index" class="session-index" hidden><div class="section-head"><h2>Your sessions <span id="room-count"></span></h2></div><div id="room-list" class="room-list"></div></section>

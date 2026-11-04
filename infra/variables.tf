@@ -2,6 +2,24 @@ variable "account_id" {
   type        = string
   description = "Cloudflare account ID."
 }
+variable "clerk_enabled" {
+  type    = bool
+  default = false
+}
+variable "clerk_publishable_key" {
+  type    = string
+  default = ""
+}
+variable "clerk_secret_key" {
+  type      = string
+  default   = ""
+  sensitive = true
+}
+variable "clerk_dns_records" {
+  type        = map(string)
+  default     = {}
+  description = "Required Clerk CNAME hostname to target mappings. DNS-only, never proxied."
+}
 variable "billing_api_token" {
   type        = string
   default     = ""

@@ -14,6 +14,8 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RoomCoordinator"] }],
   "observability": { "enabled": true, "head_sampling_rate": 0.1 },
   "vars": {
+    "AUTH_PROVIDER": "clerk",
+    "CLERK_PUBLISHABLE_KEY": "",
     "APP_ORIGIN": "http://localhost:8787",
     "CALL_PROVIDER": "p2p",
     "LOCAL_RELAY_ONLY": "true",

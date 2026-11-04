@@ -16,6 +16,6 @@ const tlsServer = tlsCert && tlsKey ? Bun.serve({
   tls: { cert: Bun.file(tlsCert), key: Bun.file(tlsKey) },
 }) : undefined;
 if (tlsServer) console.log(`Doubletake HTTPS listening at ${tlsServer.url}`);
-if (!config.hostPassword && !config.googleClientId) console.warn('HOST_PASSWORD is unset. Run bun scripts/setup.ts to configure local development.');
+if (config.authProvider === 'legacy' && !config.hostPassword && !config.googleClientId) console.warn('HOST_PASSWORD is unset. Run bun scripts/setup.ts to configure local development.');
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => { server.stop(); tlsServer?.stop(); setTimeout(() => process.exit(0), 5000).unref(); });

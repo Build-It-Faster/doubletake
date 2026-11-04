@@ -11,6 +11,7 @@ Create a custom Cloudflare API token restricted to your deployment account:
 - Account: Calls — Edit (TURN key management).
 - Account: Account API Tokens — Edit (creates the narrower runtime object token).
 - Zone: Zone — Read, restricted to your deployment zone (discovers account and zone IDs).
+- Zone: DNS — Edit, restricted to your deployment zone (Clerk frontend, accounts, and email CNAMEs).
 - Account: Billing — Write, only when managing account-wide spend policies.
 
 Supply the bootstrap token privately as both `CLOUDFLARE_API_TOKEN` and `REST_API_BEARER`; it is used by the providers and never installed into the Worker. Runtime S3 credentials derive from a separate account-owned token limited to object access in this bucket. The R2 secret is the SHA-256 digest of that token's value, as specified in [Cloudflare's R2 authentication docs](https://developers.cloudflare.com/r2/api/tokens/).
@@ -40,7 +41,11 @@ The plan binds only this private bucket, P2P signaling coordinator, and generate
 
 Use `initialize_worker=true` only for the first deployment. Subsequent uploads omit migrations so they retain the existing actor class. If custom-domain creation reports a transient read-after-write 404, wait for the domain to appear in the account's Worker domains list and import it with `tofu -chdir=infra import -var-file=production.tfvars 'cloudflare_workers_custom_domain.capture[0]' ACCOUNT_ID/DOMAIN_ID` before replanning.
 
-OpenTofu generates a random host password unless `host_password` is supplied. Retrieve it in your own terminal using `tofu -chdir=infra output -raw host_password`. Google sign-in is optional: supply `google_client_id`, `google_client_secret`, and `host_emails` together, and register `https://studio.example.com/api/auth/google/callback` in Google.
+To enable Clerk, configure `clerk_publishable_key` for your Clerk instance and supply `TF_VAR_clerk_secret_key` in your environment. Set `clerk_enabled=true` once the instance is ready. This switches hosted studio ownership to Clerk users and disables legacy host-password login.
+
+Use `clerk_dns_records` for the DNS records from your Clerk instance. OpenTofu creates DNS-only records. Verify your domain and sign-in settings before enabling Clerk.
+
+Legacy password/Google auth is retained only under explicit `AUTH_PROVIDER=legacy` for local compatibility and rollback before cutover. It is not an automatic fallback for Clerk failures. Guests retain invitation admission and participant-scoped upload recovery without Clerk. Legacy unowned studios require their original host link or saved host credentials plus a Clerk login to acquire an owner. Other signed-in users cannot see or take ownership of them.
 
 Do not run `wrangler deploy` against this production Worker: it would drift the OpenTofu-managed bindings and deployment. Wrangler is for local emulation/types/dry-run checks. After app edits, rebuild and apply the OpenTofu plan. The existing workers_script resource is used for a single, atomic module upload; source and provider schema are pinned by the dependency lock.
 
@@ -63,3 +68,13 @@ Budget email alerts are available under **Manage Account → Billing → Billabl
 Remuxing is local/legacy Bun only. Original download and WAV wrapping remain available in the Worker. Browser originals awaiting upload are still local and must remain in the same profile/origin for recovery. Changing the hosting origin does not transfer old IndexedDB data; finish/export pending local captures before switching.
 
 Audience broadcasting is deferred: peer-assisted live segments, separate from capture and the call; bucket VOD is out of scope.
+
+## Optional Clerk settings through OpenTofu
+
+Use `clerk-settings/` to configure an existing Clerk application and instance. Supply `application_id` and `instance_id` for your deployment.
+
+Instance settings require both `CLERK_API_KEY` (instance `sk_live_…`) and `CLERK_PLATFORM_API_KEY` (workspace Platform API credential) in the private process environment. Clerk's Platform API is documented as a private beta; CLI OAuth access does not imply a workspace Platform API key is available in the Dashboard. The app's normal API Keys page supplies runtime keys, not this workspace credential. The provider describes `applications:read`/`applications:manage` scopes for application lookup/configuration. Do not grant application deletion for this settings-only resource.
+
+When access is available, pull the current config/schema with the Clerk CLI, choose only the sections to manage, and supply them as sensitive `instance_config`. Keep OAuth secrets out of tracked HCL and console output. Import `clerk_instance_config.capture` with `<application_id>/<instance_id>`, then inspect the plan before applying. The provider uses version-aware PATCH but can reset nested settings when managed keys are removed. Destroying this singleton resource only removes its state; it does not reset Clerk's configuration. This separate state and its plans also contain sensitive configuration and must be protected.
+
+References: [provider v0.7.3](https://github.com/buildwithdeck/terraform-provider-clerk/tree/v0.7.3), [instance config/import](https://github.com/buildwithdeck/terraform-provider-clerk/blob/v0.7.3/docs/resources/instance_config.md), [Clerk Platform API](https://clerk.com/docs/reference/platform-api).

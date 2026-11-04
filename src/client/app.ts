@@ -1,3 +1,4 @@
+import { loadHostAuth } from './host-auth';
 import { connectStudioCall, type StudioCall } from './call';
 import { RecordingPlayback } from './playback';
 import { saveLocalRecording, localRecordingBlob } from './download';
@@ -39,6 +40,9 @@ const roomId = location.pathname.match(/^\/studio\/([a-f0-9-]+)(?:\/takes)?$/)?.
 let identity: Identity | undefined;
 let reviewIdentity: Identity | undefined;
 let authenticatedHost = false;
+let authProvider = 'clerk';
+let clerkKey = '';
+let clerkListening = false;
 let remuxAvailable = false;
 let currentView: 'studio' | 'takes' = location.pathname.endsWith('/takes') ? 'takes' : 'studio';
 let localSnapshot: LocalRecording[] = [];
@@ -84,7 +88,7 @@ async function hostLink(id: string) {
 }
 const sessionIdentity = () => identity || reviewIdentity;
 const sessionBase = () => `/rooms/${roomId}`;
-const mayManage = () => authenticatedHost || !!sessionIdentity()?.isHost;
+const mayManage = () => latestRoom?.canManage === true || authProvider === 'legacy' && (authenticatedHost || !!sessionIdentity()?.isHost);
 function setView(view: 'studio' | 'takes', historyMode: 'push' | 'replace' | 'none' = 'push') {
   currentView = view;
   show('studio-screen', view === 'studio'); show('takes-screen', view === 'takes');
@@ -137,13 +141,16 @@ async function loadRooms() {
 }
 async function home() {
   show('home');
-  const config = await api('/config');
+  let config = await api('/config');
+  authProvider = config.authProvider; clerkKey = config.clerkPublishableKey || '';
+  if (authProvider === 'clerk' && clerkKey) { await prepareHostAuth(); config = await api('/config'); }
   authenticatedHost = config.authenticated; remuxAvailable = config.remuxAvailable === true;
   show('auth-gate', !config.authenticated); show('session-index', config.authenticated);
+  show('clerk-login', !config.authenticated && authProvider === 'clerk' && config.clerkConfigured);
   show('google-login', !config.authenticated && config.googleConfigured);
   show('login-form', !config.authenticated && config.passwordConfigured); show('create-form', config.authenticated); show('logout', config.authenticated);
   const authResult = new URLSearchParams(location.search).get('auth');
-  const message = authResult === 'denied' ? 'This Google account is not on the host allowlist.' : authResult ? 'Sign-in could not finish. Please try again.' : !config.authenticated && !config.googleConfigured && !config.passwordConfigured ? 'Host sign-in is not configured. Set Google credentials or a host password on the server.' : '';
+  const message = authProvider === 'clerk' ? (config.clerkConfigured ? '' : 'Host sign-in is not configured. Guests can still use their invitation.') : authResult === 'denied' ? 'This Google account is not on the host allowlist.' : authResult ? 'Sign-in could not finish. Please try again.' : !config.authenticated && !config.googleConfigured && !config.passwordConfigured ? 'Host sign-in is not configured. Set Google credentials or a host password on the server.' : '';
   $('auth-message').textContent = message; show('auth-message', !!message);
   if (authResult) history.replaceState(null, '', '/');
   if (!config.authenticated) $('room-list').innerHTML = '<p class="hint">Sign in to see your sessions. Guests can use their invitation directly.</p>';
@@ -156,7 +163,42 @@ $('login-form').addEventListener('submit', event => {
     $<HTMLInputElement>('password').value = ''; await home();
   });
 });
-$('logout').onclick = () => void api('/logout', { method: 'POST', body: {} }).then(() => location.reload()).catch(error);
+async function prepareHostAuth() {
+  const clerk = await loadHostAuth(clerkKey);
+  if (!clerkListening) {
+    clerkListening = true;
+    let user = clerk.user?.id;
+    clerk.addListener(state => {
+      const next = state.user?.id;
+      if (next === user) return;
+      user = next;
+      if (!roomId) void home().catch(error);
+      else {
+        authenticatedHost = !!next;
+        show('nav-sessions', authenticatedHost || mayManage());
+        show('host-sign-in', !authenticatedHost);
+        if (joined) void poll(); else void loadReview();
+      }
+    });
+  }
+  return clerk;
+}
+async function signInHost(signUp = false) {
+  if (!clerkKey) { const config = await api('/config'); clerkKey = config.clerkPublishableKey || ''; }
+  const clerk = await prepareHostAuth();
+  // OAuth redirects keep invitation capabilities in this browser, not redirect URLs.
+  if (location.hash) sessionStorage.setItem(`doubletake-invite:${location.pathname}`, location.hash);
+  const options = { forceRedirectUrl: location.origin + location.pathname };
+  if (signUp) clerk.openSignUp(options); else clerk.openSignIn(options);
+}
+$('clerk-sign-in').onclick = () => void signInHost().catch(error);
+$('clerk-sign-up').onclick = () => void signInHost(true).catch(error);
+$('host-sign-in').onclick = () => void signInHost().catch(error);
+$('logout').onclick = () => void (async () => {
+  if (authProvider === 'clerk') await (await prepareHostAuth()).signOut();
+  else await api('/logout', { method: 'POST', body: {} });
+  location.reload();
+})().catch(error);
 $('create-form').addEventListener('submit', event => {
   event.preventDefault();
   void guarded($('create-form').querySelector('button')!, async () => {
@@ -344,6 +386,8 @@ async function poll() {
     await api(`${roomPath(i)}/heartbeat`, { method: 'POST', identity: i, body: { ready: !captureError && !!localStream?.getAudioTracks().some(t => t.readyState === 'live'), recordingTake: recorder.active ? recorder.take : null, detail: { capture: $('capture-detail').textContent, freeBytes, pendingBytes, persistent, error: captureError || undefined } } });
     const state = await api(roomPath(i), { identity: i });
     latestRoom = state; lastRoomResponse = Date.now();
+    show('record', state.canManage === true); show('invite', state.canManage === true); show('close-studio', state.canManage === true);
+    show('host-sign-in', authProvider === 'clerk' && identity.isHost && !state.canManage);
     renderTracks(); renderPeople(state.participants); void refreshLocal();
     $('close-studio').textContent = state.closed ? 'Reopen studio' : 'Close studio';
     $<HTMLButtonElement>('record').disabled = state.closed || (!state.recording && state.participants.some((p: any) => p.heartbeat > Date.now() - 15000 && !p.ready));
@@ -534,6 +578,8 @@ setInterval(() => { $<HTMLMeterElement>('studio-mic-meter').value = $<HTMLMeterE
 setInterval(() => { void updateStorage().catch(() => {}); }, 10000);
 setInterval(() => { if (!roomId && authenticatedHost && navigator.onLine && document.visibilityState === 'visible') void loadRooms().catch(() => {}); }, 5000);
 async function boot() {
+  const restoredInvite = sessionStorage.getItem(`doubletake-invite:${location.pathname}`);
+  if (restoredInvite && !location.hash) { history.replaceState(null, '', location.pathname + restoredInvite); sessionStorage.removeItem(`doubletake-invite:${location.pathname}`); }
   if ('serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js').catch(() => {});
   await updateStorage().catch(() => {});
   await recoverInterrupted(new Set());
@@ -542,8 +588,13 @@ async function boot() {
     show('studio');
     const saved = await (await localDB).get('identities', roomId);
     reviewIdentity = saved;
-    try { authenticatedHost = (await api('/config')).authenticated; } catch { /* Local takes stay available offline. */ }
-    show('nav-sessions', mayManage());
+    try { const config = await api('/config'); authenticatedHost = config.authenticated; authProvider = config.authProvider; clerkKey = config.clerkPublishableKey || '';
+      if (authProvider === 'clerk' && clerkKey && (saved?.isHost || new URLSearchParams(location.hash.slice(1)).has('host') || authenticatedHost)) {
+        await prepareHostAuth(); authenticatedHost = (await api('/config')).authenticated;
+      }
+      show('host-sign-in', authProvider === 'clerk' && !authenticatedHost);
+    } catch { /* Local takes stay available offline. */ }
+    show('nav-sessions', authenticatedHost || mayManage());
     setView(currentView, 'none');
     if (saved) { $<HTMLInputElement>('display-name').value = saved.name; $('studio-name').textContent = saved.roomName; }
     await devices().catch(error);

@@ -7,6 +7,7 @@ import { workerConfig } from '../server/config';
 import { withRuntime } from '../server/runtime';
 import { signalKey } from '../server/signals';
 import { builtAssets } from './assets';
+import { contentSecurityPolicy } from '../server/security';
 
 type Attachment = { id: string; room: string; name: string; connection: string };
 const signal = z.object({ to: z.uuid(), connection: z.uuid(), data: z.union([
@@ -125,7 +126,7 @@ export default {
     const response = env.ASSETS ? await env.ASSETS.fetch(new Request(assetURL.toString(), request)) : embedded ? new Response(request.method === 'HEAD' ? null : Uint8Array.from(atob(embedded.body), c => c.charCodeAt(0)), { headers: { 'Content-Type': embedded.type, ETag: embedded.etag, 'Cache-Control': 'no-cache' } }) : new Response('Not found', { status: 404 });
     const headers = new Headers(response.headers);
     headers.set('Referrer-Policy', 'no-referrer'); headers.set('X-Content-Type-Options', 'nosniff'); headers.set('X-Frame-Options', 'DENY');
-    headers.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https: wss:; media-src 'self' blob:; img-src 'self' data:; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+    headers.set('Content-Security-Policy', contentSecurityPolicy(env.CLERK_PUBLISHABLE_KEY || ''));
     if (path === '/sw.js') headers.set('Cache-Control', 'no-cache');
     return new Response(response.body, { status: response.status, headers });
   },

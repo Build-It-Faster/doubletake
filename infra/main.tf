@@ -53,6 +53,8 @@ locals {
   variables = {
     APP_ORIGIN            = var.app_origin
     APP_ALLOWED_ORIGINS   = join(",", var.extra_origins)
+    AUTH_PROVIDER         = var.clerk_enabled ? "clerk" : "legacy"
+    CLERK_PUBLISHABLE_KEY = var.clerk_publishable_key
     CALL_PROVIDER         = "p2p"
     S3_ENDPOINT           = "https://${var.account_id}.r2.cloudflarestorage.com"
     S3_REGION             = "auto"
@@ -64,7 +66,8 @@ locals {
     CLOUDFLARE_ACCOUNT_ID = var.account_id
   }
   secrets = {
-    HOST_PASSWORD        = coalesce(var.host_password, random_password.host.result)
+    HOST_PASSWORD        = var.clerk_enabled ? "" : coalesce(var.host_password, random_password.host.result)
+    CLERK_SECRET_KEY     = var.clerk_secret_key
     S3_ACCESS_KEY_ID     = cloudflare_account_token.capture.id
     S3_SECRET_ACCESS_KEY = sha256(cloudflare_account_token.capture.value)
     TURN_KEY_TOKEN       = sensitive(jsondecode(restapi_object.turn.create_response).result.secret)
@@ -111,6 +114,10 @@ resource "cloudflare_workers_script" "capture" {
   lifecycle {
     # Keep the actor namespace alongside the private bucket unless destruction is deliberate.
     prevent_destroy = true
+    precondition {
+      condition     = !var.clerk_enabled || (startswith(var.clerk_publishable_key, "pk_live_") && startswith(var.clerk_secret_key, "sk_live_"))
+      error_message = "Clerk authentication requires the publishable and secret keys for your instance."
+    }
   }
 }
 resource "cloudflare_workers_script_subdomain" "capture" {

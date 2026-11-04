@@ -24,6 +24,8 @@
   "dependencies": {
     "@aws-sdk/client-s3": "latest",
     "@aws-sdk/s3-request-presigner": "latest",
+    "@clerk/backend": "^3.26.6",
+    "@clerk/clerk-js": "^6.42.2",
     "@cloudflare/realtimekit": "^2.0.4",
     "hono": "latest",
     "idb": "latest",

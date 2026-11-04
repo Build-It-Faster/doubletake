@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeAll, mock } from 'bun:test';
 import { mkdirSync } from 'node:fs';
 process.env.DATA_DIR = `./work/test-${crypto.randomUUID()}`;
+process.env.AUTH_PROVIDER = 'legacy';
 process.env.HOST_PASSWORD = 'unit-test-password';
 process.env.APP_ORIGIN = 'http://localhost:3000';
 process.env.APP_ALLOWED_ORIGINS = 'http://localhost:49152';
@@ -424,4 +425,76 @@ test('cold receipt reconstruction reads pages, while room auth remains fresh', a
   expect(await cold.get(session)).not.toBeNull();
   records.delete(session);
   expect(await cold.get(session)).toBeNull();
+});
+
+
+describe('Clerk host ownership', () => {
+  let hostA: Record<string, string>, hostB: Record<string, string>, runtimeConfig: ReturnType<typeof import('../../src/server/config').workerConfig>;
+  let context: Parameters<typeof import('../../src/server/runtime').withRuntime>[0];
+  let sign: (user: string, claims?: Record<string, unknown>) => Promise<string>;
+  beforeAll(async () => {
+    const { generateKeyPair, exportSPKI, SignJWT } = await import('jose');
+    const { workerConfig } = await import('../../src/server/config');
+    const keys = await generateKeyPair('RS256', { extractable: true });
+    runtimeConfig = workerConfig({ APP_ORIGIN: 'http://localhost:3000', CALL_PROVIDER: 'none', CLERK_PUBLISHABLE_KEY: 'pk_live_' + Buffer.from('clerk.studio.test$').toString('base64'), CLERK_SECRET_KEY: 'sk_live_contract_only', CLERK_JWT_KEY: await exportSPKI(keys.publicKey) });
+    const bucket = { get: async () => null, head: async () => null, put: async () => ({ etag: 'unused' }), delete: async () => {}, list: async () => ({ objects: [], truncated: false }) };
+    context = { config: runtimeConfig, state: new BucketState(), presence: new Map(), locks: new Map(), bucket, variables: {} };
+    sign = (user, claims = {}) => new SignJWT({ sid: 'sess_contract', azp: 'http://localhost:3000', v: 2, ...claims }).setProtectedHeader({ alg: 'RS256', kid: 'test' }).setIssuer(typeof claims.iss === 'string' ? claims.iss : 'https://clerk.studio.test').setSubject(user).setIssuedAt().setNotBefore(Math.floor(Date.now() / 1000) - 1).setExpirationTime(typeof claims.exp === 'number' ? claims.exp : '5m').sign(keys.privateKey);
+    hostA = { Authorization: 'Bearer ' + await sign('user_host_a') };
+    hostB = { Authorization: 'Bearer ' + await sign('user_host_b') };
+  });
+  async function clerkRequest(path: string, body?: unknown, headers: Record<string, string> = {}) {
+    const { withRuntime } = await import('../../src/server/runtime');
+    return withRuntime(context, () => request(path, body, headers));
+  }
+  test('verifies Clerk signatures, origin, expiry, issuer, and invalidates legacy cookies', async () => {
+    expect((await clerkRequest('/rooms', undefined, hostA)).status).toBe(200);
+    expect((await clerkRequest('/rooms', undefined, { Cookie: cookie })).status).toBe(401);
+    expect((await clerkRequest('/login', { password: 'unit-test-password' })).status).toBe(401);
+    expect((await clerkRequest('/auth/google/start')).status).toBe(404);
+    const parts = hostA.Authorization.slice(7).split('.'); parts[2] = (parts[2][0] === 'A' ? 'B' : 'A') + parts[2].slice(1);
+    for (const token of [parts.join('.'), await sign('user_bad', { azp: undefined }), await sign('user_bad', { azp: 'https://evil.invalid' }), 'forged', await sign('user_bad', { exp: 1 }), await sign('user_bad', { iss: 'https://wrong.clerk.test' })]) {
+      expect((await clerkRequest('/rooms', undefined, { Authorization: 'Bearer ' + token })).status).toBe(401);
+    }
+  });
+  test('each signed-in host sees and controls only their own rooms; invite guests remain accountless', async () => {
+    const a = await (await clerkRequest('/rooms', { name: 'Clerk A' }, hostA)).json() as any;
+    const b = await (await clerkRequest('/rooms', { name: 'Clerk B' }, hostB)).json() as any;
+    expect((await clerkRequest('/rooms', undefined, hostA)).status).toBe(200);
+    const list = await (await clerkRequest('/rooms', undefined, hostA)).json() as any[];
+    expect(list.some(r => r.id === a.id)).toBe(true); expect(list.some(r => r.id === b.id)).toBe(false);
+    for (const suffix of ['host-link', 'invite', 'closed', 'control']) {
+      expect((await clerkRequest(`/rooms/${a.id}/${suffix}`, { action: 'start', closed: true }, hostB)).status).toBe(403);
+    }
+    expect((await clerkRequest(`/rooms/${a.id}` , undefined, hostB)).status).toBe(401);
+    expect((await clerkRequest(`/rooms/${a.id}/join`, { name: 'Fake host', capability: a.hostToken })).status).toBe(403);
+    expect((await clerkRequest(`/rooms/${a.id}/join`, { name: 'Fake host', capability: a.hostToken }, hostB)).status).toBe(403);
+    const host = await (await clerkRequest(`/rooms/${a.id}/join`, { name: 'Host', capability: a.hostToken }, hostA)).json() as any;
+    const guestResponse = await clerkRequest(`/rooms/${a.id}/join`, { name: 'Guest', capability: a.guestToken }); expect(guestResponse.status).toBe(200);
+    const guest = await guestResponse.json() as any;
+    const guestHeaders = { Authorization: `Bearer ${guest.token}`, 'X-Participant-Id': guest.participantId };
+    expect((await clerkRequest(`/rooms/${a.id}`, undefined, guestHeaders)).status).toBe(200);
+    expect((await clerkRequest(`/rooms/${a.id}/control`, { action: 'start' }, guestHeaders)).status).toBe(403);
+    const sourceOnly = { Authorization: `Bearer ${host.token}`, 'X-Participant-Id': host.participantId };
+    expect((await clerkRequest(`/rooms/${a.id}/invite`, {}, sourceOnly)).status).toBe(403);
+    const combined = { ...hostA, 'X-Participant-Id': host.participantId, 'X-Participant-Token': host.token };
+    expect((await clerkRequest(`/rooms/${a.id}/invite`, {}, combined)).status).toBe(200);
+    const cookieHost = { Cookie: '__session=' + hostA.Authorization.slice(7) + '; __client_uat=' + Math.floor(Date.now() / 1000), ...sourceOnly };
+    expect((await clerkRequest(`/rooms/${a.id}/invite`, {}, cookieHost)).status).toBe(200);
+    await clerkRequest(`/rooms/${a.id}/heartbeat`, { ready: true }, sourceOnly);
+    await clerkRequest(`/rooms/${a.id}/heartbeat`, { ready: true }, guestHeaders);
+    expect((await clerkRequest(`/rooms/${a.id}/control`, { action: 'start' }, hostA)).status).toBe(200);
+    const rid = crypto.randomUUID();
+    expect((await clerkRequest(`/rooms/${a.id}/recordings`, { id: rid, take: 1, kind: 'av', mime: 'video/webm', started: Date.now() }, sourceOnly)).status).toBe(201);
+    expect((await clerkRequest(`/rooms/${a.id}/recordings/${rid}/chunks`, { seq: 0, size: 4, checksum: 'd'.repeat(64) }, sourceOnly)).status).toBe(200);
+    expect((await clerkRequest(`/rooms/${a.id}/control`, { action: 'stop' }, hostA)).status).toBe(200);
+  });
+  test('legacy rooms require old host proof to acquire an owner, never first-user ownership', async () => {
+    const old = await room();
+    expect((await clerkRequest(`/rooms/${old.id}/host-link`, {}, hostB)).status).toBe(403);
+    expect((await clerkRequest(`/rooms/${old.id}/join`, { name: 'No proof' }, hostB)).status).toBe(403);
+    expect((await clerkRequest(`/rooms/${old.id}/join`, { name: 'Migrated host', capability: old.hostToken }, hostA)).status).toBe(200);
+    expect((await clerkRequest(`/rooms/${old.id}/join`, { name: 'Late claim', capability: old.hostToken }, hostB)).status).toBe(403);
+    expect((await clerkRequest(`/rooms/${old.id}/host-link`, {}, hostA)).status).toBe(200);
+  });
 });

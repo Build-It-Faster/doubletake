@@ -11,7 +11,7 @@ This application ends at verified uploaded originals and an editor handoff manif
 ```sh
 bun install --frozen-lockfile
 cp .dev.vars.example .dev.vars
-# Set a local HOST_PASSWORD in .dev.vars.
+# Add Clerk development CLERK_PUBLISHABLE_KEY and CLERK_SECRET_KEY to .dev.vars.
 bun run dev:worker
 ```
 
@@ -22,7 +22,7 @@ Open **http://localhost:8787**. Wrangler emulates R2 and Durable Objects locally
 ```sh
 bun install --frozen-lockfile
 bun scripts/setup.ts
-# Read HOST_PASSWORD from the ignored .env file.
+# Legacy local auth only: set AUTH_PROVIDER=legacy alongside HOST_PASSWORD.
 docker compose -f compose.dev.yml up -d
 bun run dev
 ```
@@ -55,7 +55,19 @@ The backend creates one Cloudflare meeting per studio, persists that mapping in 
 
 Pricing and API setup: [RealtimeKit quickstart](https://developers.cloudflare.com/realtime/realtimekit/quickstart/), [pricing](https://developers.cloudflare.com/realtime/realtimekit/platform/pricing/). Do not assume the old free-beta calculator describes current billing.
 
-## Google host authentication
+## Clerk host authentication
+
+Hosts sign in with Clerk. Any signed-in user can create studios and manage only studios owned by their Clerk user ID. Guests still enter through an invitation without an account. Server authentication verifies Clerk signatures, expiry, issuer, and authorized frontend origins. Participant source credentials remain independent, so recorded originals can finish uploading after a host session expires.
+
+Configure your Clerk instance with `CLERK_PUBLISHABLE_KEY` and server-only `CLERK_SECRET_KEY`. Clerk's frontend prebuilt controls load from that instance under a narrowly configured script/frame CSP. A Clerk outage cannot indefinitely block participant requests. Profile/sign-in/sign-up controls appear in the existing UI.
+
+At the Clerk cutover, `studio_admin` cookies and the shared password/custom Google endpoints stop authorizing hosts. Existing room/participant/recording IDs and IndexedDB copies are preserved. An unowned pre-migration studio can be claimed only by a signed-in Clerk user presenting its existing room host link or saved host participant credentials. Other users cannot claim it by finding its ID. New studios immediately record their owner. Legacy host capability alone no longer grants host controls or other participants' downloads.
+
+Configure sign-in settings in your Clerk application. Production social providers need their own credentials; development shared credentials do not carry over. See [deployment and optional Clerk OpenTofu settings](infra/README.md).
+
+## Legacy Google host authentication (explicit local mode)
+
+The following applies only with `AUTH_PROVIDER=legacy`; it is not a fallback when Clerk is unavailable.
 
 Create a Google OAuth **Web application** client. Add this exact authorized redirect URI, substituting your actual `APP_ORIGIN`:
 
@@ -104,7 +116,7 @@ bun run storage:cors
 
 Uploads go directly browser → bucket staging using 15-minute presigned PUTs. Every grant targets one exact object beneath the authenticated participant/recording prefix, with signed size, content type, and SHA-256 metadata. Confirmation copies the accepted object server-side to a capture prefix that participants cannot write, then commits its receipt. Replaying an outstanding upload grant cannot replace an accepted original. A network/CORS rejection can trigger authenticated browser → Worker → bucket relay for that page's lifetime. The relay hashes actual bytes. Direct confirmation checks size and client SHA-256 metadata via HEAD, publishes a snapshot through the native R2 binding (a streamed conditional create), and commits its receipt; the legacy Bun path uses an ETag-conditioned S3 copy; it does **not** independently rehash the bucket object. Keep the bucket private. An editor requiring independent integrity verification should hash downloaded bytes against the manifest.
 
-For a forwarded app preview on another origin, add its exact URL to `APP_ALLOWED_ORIGINS` (comma separated) and restart the backend. `APP_ORIGIN` remains the canonical Google callback origin. Additional allowed app origins still need their own bucket CORS rule to upload directly; the server relay remains available.
+For a forwarded app preview on another origin, add its exact URL to `APP_ALLOWED_ORIGINS` (comma separated) and restart the backend. `APP_ORIGIN` remains the canonical app origin and Clerk authorized party. Additional allowed app origins still need their own bucket CORS rule to upload directly; the server relay remains available.
 
 CORS currently allows `http://localhost:3000`. Add the exact production origin using `deploy/bucket-cors.json`; ports define different origins, so `http://localhost:51734` is separate. Runtime keys do not need bucket administration permission.
 
@@ -137,7 +149,7 @@ tofu -chdir=infra plan -var-file=production.tfvars -out=production.tfplan
 tofu -chdir=infra apply production.tfplan
 ```
 
-OpenTofu generates a host password unless supplied. Retrieve it privately with `tofu -chdir=infra output -raw host_password`. Optional Google host login uses the same allowlist settings documented above. State/plan files contain secrets and are ignored; protect and back up the OpenTofu state. The bucket and Worker have destruction guards.
+OpenTofu switches production to Clerk with `clerk_enabled=true`, publishes only the Clerk publishable key, and installs the Clerk secret key as a Worker secret. The legacy host password binding becomes empty at cutover. State/plan files contain secrets and are ignored; protect and back up the OpenTofu state. The bucket and Worker have destruction guards.
 
 P2P connects the small recording group directly where possible; the backend vends six-hour Cloudflare TURN credentials for restricted networks. Only cloned media tracks enter the call. Disconnecting signaling, the call, or TURN does not stop local capture. A signaling reconnection mints fresh credentials. Long sessions that outlive TURN credential validity may need a call reconnect; local recording remains independent.
 
@@ -195,7 +207,7 @@ The Sessions screen contains creation and a working session list, with recording
 
 - `src/worker/`: Worker routing, hibernating P2P signaling, and native R2 publication.
 - `infra/`: OpenTofu-managed Cloudflare resources and deployment.
-- `src/server/`: shared Hono API, Google auth, call broker, bucket state, upload signing, downloads, FFmpeg remux queue.
+- `src/server/`: shared Hono API, Clerk host ownership and explicit legacy auth, call broker, bucket state, upload signing, downloads, FFmpeg remux queue.
 - `src/client/`: capture UI, device checks, call adapters, recorder, persistent local buffer/uploader, offline shell.
 - `docs/capture-contract.md`: boundary consumed by the future editor/processing app.
 - `scripts/`: setup, build, diagnostics, backups, bucket checks.
