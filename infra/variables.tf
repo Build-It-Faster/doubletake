@@ -2,6 +2,21 @@ variable "account_id" {
   type        = string
   description = "Cloudflare account ID."
 }
+variable "billing_api_token" {
+  type        = string
+  default     = ""
+  sensitive   = true
+  description = "Bootstrap token with Billing Write, supplied privately as TF_VAR_billing_api_token when managing spend policies."
+}
+variable "spend_limits_cents" {
+  type        = map(number)
+  default     = {}
+  description = "Account-wide monthly usage cutoffs, separately for workers and durable_objects. Does not cover R2, TURN, or fixed plan fees."
+  validation {
+    condition     = alltrue([for product, cents in var.spend_limits_cents : contains(["workers", "durable_objects"], product) && cents > 0 && floor(cents) == cents])
+    error_message = "Use positive integer cents for workers and/or durable_objects."
+  }
+}
 variable "app_origin" {
   type        = string
   description = "Exact HTTPS origin, e.g. https://doubletake.YOUR_SUBDOMAIN.workers.dev."
@@ -13,6 +28,11 @@ variable "app_origin" {
 variable "worker_name" {
   type    = string
   default = "doubletake"
+}
+variable "initialize_worker" {
+  type        = bool
+  default     = false
+  description = "First deployment only: create the RoomCoordinator class. Leave false for subsequent code updates."
 }
 variable "bucket_name" {
   type    = string

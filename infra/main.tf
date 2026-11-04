@@ -37,9 +37,13 @@ resource "cloudflare_account_token" "capture" {
     })
   }]
 }
-resource "cloudflare_calls_turn_app" "capture" {
-  account_id = var.account_id
-  name       = "${var.worker_name}-p2p-fallback"
+resource "restapi_object" "turn" {
+  path         = "/accounts/${var.account_id}/calls/turn_keys"
+  id_attribute = "result/uid"
+  data         = jsonencode({ name = "${var.worker_name}-p2p-fallback" })
+  force_new    = ["name"]
+  # GET wraps the object in result and omits its create-only secret.
+  ignore_all_server_changes = true
 }
 resource "random_password" "host" {
   length  = 40
@@ -54,7 +58,7 @@ locals {
     S3_REGION             = "auto"
     S3_BUCKET             = cloudflare_r2_bucket.capture.name
     S3_PREFIX             = "doubletake/"
-    TURN_KEY_ID           = cloudflare_calls_turn_app.capture.key_id
+    TURN_KEY_ID           = restapi_object.turn.id
     GOOGLE_CLIENT_ID      = var.google_client_id
     HOST_EMAILS           = join(",", var.host_emails)
     CLOUDFLARE_ACCOUNT_ID = var.account_id
@@ -63,7 +67,7 @@ locals {
     HOST_PASSWORD        = coalesce(var.host_password, random_password.host.result)
     S3_ACCESS_KEY_ID     = cloudflare_account_token.capture.id
     S3_SECRET_ACCESS_KEY = sha256(cloudflare_account_token.capture.value)
-    TURN_KEY_TOKEN       = cloudflare_calls_turn_app.capture.key
+    TURN_KEY_TOKEN       = sensitive(jsondecode(restapi_object.turn.create_response).result.secret)
     GOOGLE_CLIENT_SECRET = var.google_client_secret
   }
 }
@@ -85,19 +89,28 @@ resource "cloudflare_workers_script" "capture" {
     [for name, value in local.variables : { name = name, type = "plain_text", text = value }],
     [for name, value in local.secrets : { name = name, type = "secret_text", text = value }]
   )
-  migrations = {
+  migrations = var.initialize_worker ? {
     new_tag            = "v1"
     new_sqlite_classes = ["RoomCoordinator"]
-  }
+  } : null
   observability = {
-    enabled             = true
-    head_sampling_rate  = 0.1
-    redact_query_string = true
+    enabled            = true
+    head_sampling_rate = 0.1
+    logs = {
+      enabled            = true
+      head_sampling_rate = 0.1
+      invocation_logs    = true
+      persist            = true
+    }
+    traces = {
+      enabled            = false
+      head_sampling_rate = 0.1
+      persist            = true
+    }
   }
   lifecycle {
     # Keep the actor namespace alongside the private bucket unless destruction is deliberate.
     prevent_destroy = true
-    ignore_changes  = [migrations]
   }
 }
 resource "cloudflare_workers_script_subdomain" "capture" {

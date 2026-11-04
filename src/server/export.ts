@@ -3,9 +3,12 @@ import { join, resolve } from 'node:path';
 import { recordingChunks, type ChunkRow, type RecordingRow } from './state';
 import { dataDir } from './config';
 import { readObject } from './storage';
+import { runtime, withRuntime } from './runtime';
 
 import { wavHeader } from './wav';
 export function recordingStream(recording: RecordingRow, chunks: ChunkRow[], range?: { start: number; end: number }) {
+  // Downstream pulls can run after the request's async context has returned.
+  const requestRuntime = runtime();
   let reader: Pick<ReadableStreamDefaultReader<Uint8Array>, 'read' | 'cancel' | 'releaseLock'> | undefined;
   const pcmBytes = chunks.reduce((n, chunk) => n + chunk.size, 0);
   const header = recording.kind === 'pcm' ? wavHeader(pcmBytes, recording.sample_rate!) : undefined;
@@ -28,7 +31,8 @@ export function recordingStream(recording: RecordingRow, chunks: ChunkRow[], ran
           if (!reader) {
             if (index === selected.length) { controller.close(); return; }
             const chunk = selected[index++];
-            reader = (await readObject(chunk.key, chunk.start === 0 && chunk.end === chunk.size - 1 ? undefined : { start: chunk.start, end: chunk.end })).getReader();
+            const read = () => readObject(chunk.key, chunk.start === 0 && chunk.end === chunk.size - 1 ? undefined : { start: chunk.start, end: chunk.end });
+            reader = (await (requestRuntime ? withRuntime(requestRuntime, read) : read())).getReader();
           }
           const next = await reader.read();
           if (next.done) { reader.releaseLock(); reader = undefined; }

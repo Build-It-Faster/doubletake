@@ -38,6 +38,19 @@ try {
   const ticket = await (await request(`${base}/download`, {}, host.headers)).json() as any;
   const download = await mf.dispatchFetch(origin + ticket.url, { headers: { Range: 'bytes=1-2' } });
   assert.equal(download.status, 206); assert.deepEqual(new Uint8Array(await download.arrayBuffer()), bytes.slice(1, 3));
+  // PCM emits a WAV header before reading R2; later pulls still need the request runtime.
+  const pcmId = crypto.randomUUID(), pcmBase = `/rooms/${room.id}/recordings/${pcmId}`;
+  assert.equal((await request(`/rooms/${room.id}/recordings`, { id: pcmId, take: 1, kind: 'pcm', mime: 'audio/pcm', sampleRate: 48000, started }, host.headers)).status, 201);
+  for (let seq = 0; seq < 2; seq++) {
+    await request(`${pcmBase}/chunks`, { seq, size: bytes.length, checksum }, host.headers);
+    assert.equal((await mf.dispatchFetch(`${origin}/api${pcmBase}/chunks/${seq}/proxy`, { method: 'POST', headers: { Origin: origin, ...host.headers }, body: bytes })).status, 200);
+    assert.equal((await request(`${pcmBase}/chunks/${seq}/confirm`, {}, host.headers)).status, 200);
+  }
+  assert.equal((await request(`${pcmBase}/finish`, { expected: 2, stopped: started + 100, interrupted: false }, host.headers)).status, 200);
+  const pcmTicket = await (await request(`${pcmBase}/download`, {}, host.headers)).json() as any;
+  const wav = new Uint8Array(await (await mf.dispatchFetch(origin + pcmTicket.url)).arrayBuffer());
+  assert.equal(new TextDecoder().decode(wav.slice(0, 4)), 'RIFF');
+  assert.deepEqual(wav.slice(44), new Uint8Array([...bytes, ...bytes]));
   assert.equal((await request(`${base}/download`, { finalized: true }, host.headers)).status, 409);
   const manifest = await (await request(`/rooms/${room.id}/manifest`, undefined, host.headers)).json() as any;
   assert.equal(manifest.recordings[0].status, 'complete'); assert.equal(manifest.recordings[0].chunks[0].upload_key, undefined);
@@ -69,7 +82,7 @@ try {
   assert(frames.some(m => m.type === 'signal' && m.data.description.sdp === 'after-hibernation'));
   hostSocket.close(); guestSocket.close();
   const bucket = await mf.getR2Bucket('CAPTURE_BUCKET');
-  assert.equal((await bucket.list({ prefix: 'contract/sessions/' })).objects.length, 1);
+  assert.equal((await bucket.list({ prefix: 'contract/sessions/' })).objects.length, 3);
   assert.equal((await request('/logout', {}, { Cookie: cookie })).status, 200);
   assert.equal((await request(`/rooms/${room.id}/manifest`, undefined, { Cookie: cookie })).status, 401);
   console.log('Worker runtime contract passed');
