@@ -7,3 +7,6 @@ CLERK_SECRET_KEY=
 TURN_KEY_ID=
 TURN_KEY_TOKEN=
 APP_ALLOWED_ORIGINS=
+
+# Optional: independent long random secret for Clerk-saved bucket connections.
+CREDENTIAL_VAULT_KEY=

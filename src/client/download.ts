@@ -3,7 +3,7 @@ import { localDB, type LocalRecording } from './local';
 type SaveWindow = Window & {
   showSaveFilePicker?: (options: { suggestedName: string }) => Promise<{ createWritable(): Promise<{ write(data: Blob | ArrayBuffer): Promise<void>; close(): Promise<void>; abort(): Promise<void> }> }>;
 };
-function wavHeader(bytes: number, sampleRate: number) {
+export function wavHeader(bytes: number, sampleRate: number) {
   if (bytes > 0xffffffff - 36) throw new Error('WAV exceeds 4 GiB; export a shorter take.');
   const header = new ArrayBuffer(44), view = new DataView(header);
   const str = (start: number, value: string) => [...value].forEach((c, i) => view.setUint8(start + i, c.charCodeAt(0)));

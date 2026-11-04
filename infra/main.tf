@@ -13,9 +13,9 @@ resource "cloudflare_r2_bucket_cors" "capture" {
     allowed = {
       origins = concat([var.app_origin], var.extra_origins)
       methods = ["PUT", "GET", "HEAD"]
-      headers = ["content-type", "x-amz-meta-sha256", "range"]
+      headers = ["*"]
     }
-    expose_headers  = ["ETag", "Content-Length", "Content-Range"]
+    expose_headers  = ["ETag", "Content-Length", "Content-Range", "x-amz-meta-sha256"]
     max_age_seconds = 3600
   }]
 }
@@ -49,6 +49,11 @@ resource "random_password" "host" {
   length  = 40
   special = false
 }
+
+resource "random_password" "credential_vault" {
+  length  = 64
+  special = false
+}
 locals {
   variables = {
     APP_ORIGIN            = var.app_origin
@@ -68,6 +73,7 @@ locals {
   secrets = {
     HOST_PASSWORD        = var.clerk_enabled ? "" : coalesce(var.host_password, random_password.host.result)
     CLERK_SECRET_KEY     = var.clerk_secret_key
+    CREDENTIAL_VAULT_KEY = random_password.credential_vault.result
     S3_ACCESS_KEY_ID     = cloudflare_account_token.capture.id
     S3_SECRET_ACCESS_KEY = sha256(cloudflare_account_token.capture.value)
     TURN_KEY_TOKEN       = sensitive(jsondecode(restapi_object.turn.create_response).result.secret)

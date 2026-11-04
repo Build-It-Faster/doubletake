@@ -1,12 +1,14 @@
 import { api, roomPath } from './api';
 import type { Identity } from './local';
 import type { CallEvents, StudioCall } from './call';
+import { bucketSession } from './bucket/session';
+import { bucketSignals, type SignalSocket } from './bucket/signals';
 
 type Peer = { id: string; name: string; connection: string };
 type Link = { peer: Peer; pc: RTCPeerConnection; candidates: RTCIceCandidateInit[]; queue: Promise<void>; retry?: ReturnType<typeof setTimeout> };
 export async function connectP2P(iceServers: RTCIceServer[], stream: MediaStream, events: CallEvents, identity: Identity): Promise<StudioCall> {
   const links = new Map<string, Link>();
-  let socket: WebSocket | undefined, stopped = false, connected = false;
+  let socket: WebSocket | SignalSocket | undefined, stopped = false, connected = false;
   let retry: ReturnType<typeof setTimeout> | undefined, ping: ReturnType<typeof setInterval> | undefined, backoff = 1000;
   const send = (peer: Peer, data: unknown) => { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ to: peer.id, connection: peer.connection, data })); };
   const remove = (id: string) => { const link = links.get(id); if (!link) return; clearTimeout(link.retry); link.pc.close(); links.delete(id); events.removed(id); };
@@ -58,11 +60,12 @@ export async function connectP2P(iceServers: RTCIceServer[], stream: MediaStream
         const credentials = await api<{ iceServers: RTCIceServer[] }>(`${roomPath(identity)}/call`, { method: 'POST', identity, body: {} });
         iceServers = credentials.iceServers;
       }
-      const { ticket } = await api<{ ticket: string }>(`${roomPath(identity)}/signals/ticket`, { method: 'POST', identity, body: {} });
+      const workspace = identity.workspace ? bucketSession() : undefined;
+      const ticket = workspace ? undefined : (await api<{ ticket: string }>(`${roomPath(identity)}/signals/ticket`, { method: 'POST', identity, body: {} })).ticket;
       if (stopped) return;
       const url = new URL(`/api${roomPath(identity)}/signals`, location.href); url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(url, ['doubletake', `ticket.${ticket}`]); socket = ws;
-      ws.onmessage = event => {
+      const ws: WebSocket | SignalSocket = workspace ? bucketSignals(workspace, identity) : new WebSocket(url, ['doubletake', `ticket.${ticket}`]); socket = ws;
+      ws.onmessage = (event: { data: string }) => {
         if (event.data === 'pong' || stopped || socket !== ws) return;
         let message: any; try { message = JSON.parse(event.data); } catch { return; }
         if (message.type === 'welcome') {
@@ -91,7 +94,7 @@ export async function connectP2P(iceServers: RTCIceServer[], stream: MediaStream
         }
       };
       ws.onerror = () => ws.close();
-      ws.onclose = event => {
+      ws.onclose = (event: { code: number }) => {
         clearInterval(ping);
         if (stopped || socket !== ws) return;
         if (event.code === 4001) { events.status('CALL OPEN IN ANOTHER TAB'); void disconnect(); return; }

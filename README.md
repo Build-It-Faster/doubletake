@@ -2,6 +2,8 @@
 
 A private remote recording studio for one host and up to three guests. Each participant records original camera/microphone tracks on their own device. The call and upload transport can fail independently without stopping local capture.
 
+**Two ways in:** connect your own R2 bucket with memory-only credentials, or sign in with Clerk for hosted storage and encrypted saved bucket connections. Both are free today; managed credential/session convenience may become paid later. No billing is enabled. The bucket is the durable workspace; IndexedDB holds local media and upload progress, never provider keys. See [bucket sessions and capability boundaries](docs/bucket-sessions.md).
+
 **Production stack:** Cloudflare Workers + Hono, one Durable Object coordinator per room, private R2 JSON records and originals, browser TypeScript + Tailwind CSS, and IndexedDB. The call uses a small WebRTC P2P mesh with Cloudflare STUN/TURN; RealtimeKit remains optional. OpenTofu manages infrastructure. Durable Objects coordinate requests and hibernating signaling sockets; capture metadata remains in R2. There is no always-on app/media server. Tailwind compiles locally with the app build; no CSS CDN is used. The UI uses semantic theme tokens following shadcn/ui conventions, native dialogs/disclosures, and browser TypeScript. It does not require React or Foldkit. See [the design notes](docs/design.md).
 
 This application ends at verified uploaded originals and an editor handoff manifest. Transcription, audio enhancement, editing, and publishing belong in the future editor application.
@@ -57,11 +59,13 @@ Pricing and API setup: [RealtimeKit quickstart](https://developers.cloudflare.co
 
 ## Clerk host authentication
 
-Hosts sign in with Clerk. Any signed-in user can create studios and manage only studios owned by their Clerk user ID. Guests still enter through an invitation without an account. Server authentication verifies Clerk signatures, expiry, issuer, and authorized frontend origins. Participant source credentials remain independent, so recorded originals can finish uploading after a host session expires.
+For hosted storage, hosts sign in with Clerk. Any signed-in user can create studios and manage only studios owned by their Clerk user ID. Guests still enter through an invitation without an account. Server authentication verifies Clerk signatures, expiry, issuer, and authorized frontend origins. Participant source credentials remain independent, so recorded originals can finish uploading after a host session expires.
 
 Configure your Clerk instance with `CLERK_PUBLISHABLE_KEY` and server-only `CLERK_SECRET_KEY`. Clerk's frontend prebuilt controls load from that instance under a narrowly configured script/frame CSP. A Clerk outage cannot indefinitely block participant requests. Profile/sign-in/sign-up controls appear in the existing UI.
 
 At the Clerk cutover, `studio_admin` cookies and the shared password/custom Google endpoints stop authorizing hosts. Existing room/participant/recording IDs and IndexedDB copies are preserved. An unowned pre-migration studio can be claimed only by a signed-in Clerk user presenting its existing room host link or saved host participant credentials. Other users cannot claim it by finding its ID. New studios immediately record their owner. Legacy host capability alone no longer grants host controls or other participants' downloads.
+
+Direct bucket sessions require no Clerk account. Clerk also supports saving encrypted connections to your own buckets and loading them on another device. Explicitly choosing Save connection uploads those credentials to the encrypted service vault; simply connecting a bucket never does.
 
 Configure sign-in settings in your Clerk application. Production social providers need their own credentials; development shared credentials do not carry over. See [deployment and optional Clerk OpenTofu settings](infra/README.md).
 

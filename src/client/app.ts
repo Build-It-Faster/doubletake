@@ -4,7 +4,9 @@ import { RecordingPlayback } from './playback';
 import { saveLocalRecording, localRecordingBlob } from './download';
 import { DevicePreview } from './devices';
 import { takeAssets, assetState, type TakeAsset } from './takes';
-import { api, clockOffset, roomPath } from './api';
+import { api, managedApi, clockOffset, roomPath } from './api';
+import { BucketWorkspace } from './bucket/workspace';
+import { bucketSession, bucketSessionOwner, setBucketSession, restoreBucketInvite } from './bucket/session';
 import { localDB, recoverInterrupted, forgetRecording, type LocalRecording, type Identity } from './local';
 import { LocalRecorder } from './recorder';
 import { Uploader } from './uploader';
@@ -36,7 +38,7 @@ document.addEventListener('keydown', event => {
 });
 const error = (e: unknown) => notice(e instanceof Error ? e.message : String(e));
 const input = (id: string) => ($<HTMLInputElement>(id)).value;
-const roomId = location.pathname.match(/^\/studio\/([a-f0-9-]+)(?:\/takes)?$/)?.[1];
+let roomId = location.pathname.match(/^\/studio\/([a-f0-9-]+)(?:\/takes)?$/)?.[1];
 let identity: Identity | undefined;
 let reviewIdentity: Identity | undefined;
 let authenticatedHost = false;
@@ -84,7 +86,13 @@ function downloadBlob(blob: Blob, name: string) {
 }
 async function hostLink(id: string) {
   const { token } = await api(`/rooms/${id}/host-link`, { method: 'POST', body: {} });
-  location.href = `/studio/${id}#host=${encodeURIComponent(token)}`;
+  await openStudio(id, token);
+}
+async function openStudio(id: string, token: string) {
+  if (!bucketSession()) { location.href = `/studio/${id}#host=${encodeURIComponent(token)}`; return; }
+  roomId = id; currentView = 'studio'; identity = undefined; reviewIdentity = undefined; latestRoom = undefined;
+  history.pushState(null, '', `/studio/${id}`);
+  show('home', false); await studio();
 }
 const sessionIdentity = () => identity || reviewIdentity;
 const sessionBase = () => `/rooms/${roomId}`;
@@ -112,7 +120,11 @@ document.querySelector('.session-tabs')!.addEventListener('keydown', event => {
   const next = key === 'Home' ? 'studio' : key === 'End' ? 'takes' : currentView === 'studio' ? 'takes' : 'studio';
   setView(next); $(`view-${next}`).focus();
 });
-window.addEventListener('popstate', () => { if (roomId) setView(location.pathname.endsWith('/takes') ? 'takes' : 'studio', 'none'); });
+window.addEventListener('popstate', () => {
+  const id = location.pathname.match(/^\/studio\/([a-f0-9-]+)(?:\/takes)?$/)?.[1];
+  if (bucketSession() && !joined) { roomId = id; if (id) { currentView = location.pathname.endsWith('/takes') ? 'takes' : 'studio'; void studio().catch(error); } else { clearTimeout(reviewTimer); show('studio', false); void home().catch(error); } }
+  else if (roomId) setView(location.pathname.endsWith('/takes') ? 'takes' : 'studio', 'none');
+});
 async function loadReview() {
   if (!roomId || joined || reviewRunning) return;
   reviewRunning = true;
@@ -143,9 +155,10 @@ async function home() {
   show('home');
   let config = await api('/config');
   authProvider = config.authProvider; clerkKey = config.clerkPublishableKey || '';
-  if (authProvider === 'clerk' && clerkKey) { await prepareHostAuth(); config = await api('/config'); }
+  if (!bucketSession() && authProvider === 'clerk' && clerkKey) { await prepareHostAuth(); config = await api('/config'); }
   authenticatedHost = config.authenticated; remuxAvailable = config.remuxAvailable === true;
   show('auth-gate', !config.authenticated); show('session-index', config.authenticated);
+  $('logout').textContent = bucketSession() ? 'Disconnect bucket' : 'Sign out';
   show('clerk-login', !config.authenticated && authProvider === 'clerk' && config.clerkConfigured);
   show('google-login', !config.authenticated && config.googleConfigured);
   show('login-form', !config.authenticated && config.passwordConfigured); show('create-form', config.authenticated); show('logout', config.authenticated);
@@ -155,7 +168,47 @@ async function home() {
   if (authResult) history.replaceState(null, '', '/');
   if (!config.authenticated) $('room-list').innerHTML = '<p class="hint">Sign in to see your sessions. Guests can use their invitation directly.</p>';
   if (config.authenticated) await loadRooms();
+  $('bucket-status').textContent = bucketSession() ? `Connected: ${bucketSession()!.connection.bucket}` : 'Credentials stay in memory';
+  show('disconnect-bucket', !!bucketSession()); show('remember-bucket', !!bucketSession() && !bucketSession()!.guest);
+  // A direct bucket session must remain usable if Clerk or the hosted API is unavailable.
+  void loadSavedConnections().catch(() => show('saved-connections', false));
 }
+async function loadSavedConnections() {
+  const config = await managedApi('/config');
+  show('saved-connections', config.authenticated && config.authProvider === 'clerk');
+  show('auth-gate', !config.authenticated);
+  show('clerk-login', !config.authenticated && config.clerkConfigured);
+  if (!config.authenticated || config.authProvider !== 'clerk') return;
+  const connections = await managedApi<any[]>('/connections');
+  $('connection-list').innerHTML = connections.length ? connections.map(c => `<article class="room-row"><div class="room-info"><h3>${escape(c.name)}</h3><p>${escape(c.bucket)} / ${escape(c.prefix)}</p></div><button class="secondary" data-connect="${escape(c.id)}">Connect</button><button class="text-button" data-remove-connection="${escape(c.id)}">Forget</button></article>`).join('') : '<p class="hint">No saved bucket connections. Hosted storage is ready to use.</p>';
+}
+const bucketForm = $<HTMLFormElement>('bucket-form');
+bucketForm.addEventListener('submit', event => {
+  event.preventDefault();
+  void guarded(bucketForm.querySelector('button')!, async () => {
+    const workspace = await BucketWorkspace.connect({ accountId: input('bucket-account').trim(), bucket: input('bucket-name').trim(), prefix: input('bucket-prefix').trim(), accessKeyId: input('bucket-access').trim(), secretAccessKey: input('bucket-secret').trim(), sessionToken: input('bucket-token').trim() || undefined });
+    setBucketSession(workspace); bucketForm.reset(); if (roomId) await studio(); else await home(); void uploader.tick();
+  });
+});
+$('disconnect-bucket').onclick = () => { setBucketSession(); void home().catch(error); };
+$('remember-bucket').onclick = () => void guarded($('remember-bucket'), async () => {
+  const workspace = bucketSession(); if (!workspace || workspace.guest) return;
+  const config = await managedApi('/config');
+  if (!config.authenticated) { await signInHost(); notice('Sign in with Clerk, then choose Save connection again.'); return; }
+  await managedApi('/connections', { method: 'POST', body: { name: workspace.connection.bucket, connection: workspace.connection } });
+  await loadSavedConnections(); notice('Encrypted connection saved to your Clerk account. Free today.', true);
+});
+$('hosted-storage').onclick = () => { setBucketSession(); void home().catch(error); };
+$('connection-list').onclick = event => {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-connect],[data-remove-connection]'); if (!button) return;
+  void guarded(button, async () => {
+    if (button.dataset.removeConnection) { await managedApi(`/connections/${button.dataset.removeConnection}`, { method: 'DELETE' }); await loadSavedConnections(); return; }
+    const saved = await managedApi(`/connections/${button.dataset.connect}/load`, { method: 'POST', body: {} });
+    const workspace = await BucketWorkspace.connect(saved.connection);
+    if ((await prepareHostAuth()).user?.id !== saved.ownerId) throw new Error('Clerk account changed. Load this connection again.');
+    setBucketSession(workspace, saved.ownerId); if (roomId) await studio(); else await home(); void uploader.tick();
+  });
+};
 $('login-form').addEventListener('submit', event => {
   event.preventDefault();
   void guarded($<HTMLButtonElement>('login-form').querySelector('button')!, async () => {
@@ -172,7 +225,8 @@ async function prepareHostAuth() {
       const next = state.user?.id;
       if (next === user) return;
       user = next;
-      if (!roomId) void home().catch(error);
+      if (bucketSessionOwner() && bucketSessionOwner() !== next) { setBucketSession(); void call?.disconnect(); call = undefined; notice('Signed out. Reconnect your bucket to resume synchronization. Local capture remains on this device.'); }
+      if (!roomId) { void home().catch(error); void loadSavedConnections().catch(error); }
       else {
         authenticatedHost = !!next;
         show('nav-sessions', authenticatedHost || mayManage());
@@ -184,10 +238,10 @@ async function prepareHostAuth() {
   return clerk;
 }
 async function signInHost(signUp = false) {
-  if (!clerkKey) { const config = await api('/config'); clerkKey = config.clerkPublishableKey || ''; }
+  if (!clerkKey) { const config = await managedApi('/config'); clerkKey = config.clerkPublishableKey || ''; }
   const clerk = await prepareHostAuth();
   // OAuth redirects keep invitation capabilities in this browser, not redirect URLs.
-  if (location.hash) sessionStorage.setItem(`doubletake-invite:${location.pathname}`, location.hash);
+  if (location.hash && !new URLSearchParams(location.hash.slice(1)).has('bucket')) sessionStorage.setItem(`doubletake-invite:${location.pathname}`, location.hash);
   const options = { forceRedirectUrl: location.origin + location.pathname };
   if (signUp) clerk.openSignUp(options); else clerk.openSignIn(options);
 }
@@ -195,7 +249,8 @@ $('clerk-sign-in').onclick = () => void signInHost().catch(error);
 $('clerk-sign-up').onclick = () => void signInHost(true).catch(error);
 $('host-sign-in').onclick = () => void signInHost().catch(error);
 $('logout').onclick = () => void (async () => {
-  if (authProvider === 'clerk') await (await prepareHostAuth()).signOut();
+  if (bucketSession()) { setBucketSession(); await home(); return; }
+  if (authProvider !== 'legacy') await (await prepareHostAuth()).signOut();
   else await api('/logout', { method: 'POST', body: {} });
   location.reload();
 })().catch(error);
@@ -203,10 +258,23 @@ $('create-form').addEventListener('submit', event => {
   event.preventDefault();
   void guarded($('create-form').querySelector('button')!, async () => {
     const room = await api('/rooms', { method: 'POST', body: { name: input('room-name') } });
-    location.href = `/studio/${room.id}#host=${encodeURIComponent(room.hostToken)}`;
+    await openStudio(room.id, room.hostToken);
   });
 });
+document.querySelectorAll<HTMLAnchorElement>('.brand,#nav-sessions').forEach(link => link.addEventListener('click', event => {
+  if (!bucketSession()) return;
+  event.preventDefault();
+  if (joined || recorder.active) { notice('Leave the studio before switching sessions.'); return; }
+  clearTimeout(reviewTimer); roomId = undefined; identity = undefined; reviewIdentity = undefined; latestRoom = undefined;
+  history.pushState(null, '', '/'); show('studio', false); void home().catch(error);
+}));
 $('room-list').onclick = event => {
+  const link = (event.target as HTMLElement).closest<HTMLAnchorElement>('a[href]');
+  if (bucketSession() && link) {
+    event.preventDefault();
+    const id = new URL(link.href).pathname.split('/')[2];
+    void openStudio(id, 'bucket').then(() => setView('takes')).catch(error); return;
+  }
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-open]');
   if (button) void guarded(button, () => hostLink(button.dataset.open!));
 };
@@ -289,11 +357,12 @@ $('join-form').addEventListener('submit', event => {
     const estimate = await navigator.storage.estimate();
     if (estimate.quota && estimate.quota - (estimate.usage || 0) < 500e6) throw new Error('Less than 500 MB of browser storage is available. Free space before recording.');
     const db = await localDB;
-    const existing = await db.get('identities', roomId);
+    const candidate = await db.get('identities', roomId);
+    const existing = candidate?.workspace === bucketSession()?.id ? candidate : undefined;
     const fragment = new URLSearchParams(location.hash.slice(1));
     const capability = fragment.get('host') || fragment.get('join') || undefined;
     const result = await api(`/rooms/${roomId}/join`, { method: 'POST', body: { name: input('display-name'), capability, resume: existing && !(fragment.has('host') && !existing.isHost) ? { participantId: existing.participantId, token: existing.token } : undefined } });
-    const nextIdentity: Identity = { room: roomId, participantId: result.participantId, token: result.token, name: result.name, isHost: result.isHost, roomName: result.roomName };
+    const nextIdentity: Identity = { ...(bucketSession() ? { workspace: bucketSession()!.id } : {}), room: roomId, participantId: result.participantId, token: result.token, name: result.name, isHost: result.isHost, roomName: result.roomName };
     await db.put('identities', nextIdentity);
     const camera = input('camera'), mic = input('microphone');
     try {
@@ -332,11 +401,11 @@ $('reconnect').onclick = () => void guarded($('reconnect'), async () => {
 });
 $('invite').onclick = () => void guarded($('invite'), async () => {
   const i = auth();
-  const { token } = await api(`${roomPath(i)}/invite`, { method: 'POST', identity: i, body: {} });
-  const url = `${location.origin}/studio/${i.room}#join=${token}`;
-  // This rotates the invitation; joined participants retain their own credentials.
+  const { token, bucketInvite } = await api(`${roomPath(i)}/invite`, { method: 'POST', identity: i, body: {} });
+  const url = `${location.origin}/studio/${i.room}#${bucketInvite ? `bucket=${encodeURIComponent(bucketInvite)}` : `join=${token}`}`;
+  // Hosted invitations rotate; direct bucket invitations are independent scoped grants.
   await navigator.clipboard.writeText(url);
-  notice('Guest invitation copied. It replaces the previous unused invitation.', true);
+  notice(bucketInvite ? 'Guest invitation copied. Bucket access expires in 24 hours; keep the invitation private.' : 'Guest invitation copied. It replaces the previous unused invitation.', true);
 });
 $('record').onclick = () => void guarded($('record'), async () => {
   const i = auth();
@@ -577,28 +646,37 @@ document.addEventListener('visibilitychange', () => { void requestWakeLock(); if
 setInterval(() => { $<HTMLMeterElement>('studio-mic-meter').value = $<HTMLMeterElement>('mic-meter').value; }, 100);
 setInterval(() => { void updateStorage().catch(() => {}); }, 10000);
 setInterval(() => { if (!roomId && authenticatedHost && navigator.onLine && document.visibilityState === 'visible') void loadRooms().catch(() => {}); }, 5000);
+async function studio() {
+  if (!roomId) return;
+  show('home', false);
+  show('studio');
+  const saved = await (await localDB).get('identities', roomId);
+  reviewIdentity = saved?.workspace === bucketSession()?.id ? saved : undefined;
+  try { const config = await api('/config'); authenticatedHost = config.authenticated; authProvider = config.authProvider; clerkKey = config.clerkPublishableKey || '';
+    if (authProvider === 'clerk' && clerkKey && (saved?.isHost || new URLSearchParams(location.hash.slice(1)).has('host') || authenticatedHost)) {
+      await prepareHostAuth(); authenticatedHost = (await api('/config')).authenticated;
+    }
+    show('host-sign-in', authProvider === 'clerk' && !authenticatedHost);
+  } catch { /* Local takes stay available offline. */ }
+  show('nav-sessions', authenticatedHost || mayManage());
+  setView(currentView, 'none');
+  if (saved) { $<HTMLInputElement>('display-name').value = saved.name; $('studio-name').textContent = saved.roomName; }
+  await devices().catch(error);
+
+}
 async function boot() {
+  if (restoreBucketInvite(location.hash)) history.replaceState(null, '', location.pathname);
   const restoredInvite = sessionStorage.getItem(`doubletake-invite:${location.pathname}`);
   if (restoredInvite && !location.hash) { history.replaceState(null, '', location.pathname + restoredInvite); sessionStorage.removeItem(`doubletake-invite:${location.pathname}`); }
   if ('serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js').catch(() => {});
   await updateStorage().catch(() => {});
   await recoverInterrupted(new Set());
   uploader.start(); await refreshLocal();
+  navigator.mediaDevices?.addEventListener('devicechange', () => { if (roomId) void devices().catch(error); });
   if (roomId) {
-    show('studio');
     const saved = await (await localDB).get('identities', roomId);
-    reviewIdentity = saved;
-    try { const config = await api('/config'); authenticatedHost = config.authenticated; authProvider = config.authProvider; clerkKey = config.clerkPublishableKey || '';
-      if (authProvider === 'clerk' && clerkKey && (saved?.isHost || new URLSearchParams(location.hash.slice(1)).has('host') || authenticatedHost)) {
-        await prepareHostAuth(); authenticatedHost = (await api('/config')).authenticated;
-      }
-      show('host-sign-in', authProvider === 'clerk' && !authenticatedHost);
-    } catch { /* Local takes stay available offline. */ }
-    show('nav-sessions', authenticatedHost || mayManage());
-    setView(currentView, 'none');
-    if (saved) { $<HTMLInputElement>('display-name').value = saved.name; $('studio-name').textContent = saved.roomName; }
-    await devices().catch(error);
-    navigator.mediaDevices?.addEventListener('devicechange', () => void devices().catch(error));
+    if (saved?.workspace && !bucketSession()) { show('home'); show('auth-gate'); await home().catch(() => {}); notice('Reconnect your bucket, or load its saved Clerk connection, to reopen this studio. Local recordings remain on this device.'); }
+    else await studio();
   } else { try { await home(); } catch { show('home'); show('auth-gate'); notice('Server unavailable. Your saved local copies remain accessible below. Uploads will retry automatically.'); } }
 }
 // One recorder/uploader per browser profile. A second tab must not finalize an active first tab's files.

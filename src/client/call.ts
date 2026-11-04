@@ -1,7 +1,7 @@
 import type { Identity } from './local';
 import { Room, RoomEvent, Track } from 'livekit-client';
 import type { RTKParticipant } from '@cloudflare/realtimekit';
-export type CallCredentials = { provider: 'none' } | { provider: 'p2p'; iceServers: RTCIceServer[] } | { provider: 'livekit'; url: string; token: string } | { provider: 'realtimekit'; token: string };
+export type CallCredentials = { provider: 'none' } | { provider: 'p2p'; iceServers: RTCIceServer[] } | { provider: 'bucket'; iceServers: RTCIceServer[] } | { provider: 'livekit'; url: string; token: string } | { provider: 'realtimekit'; token: string };
 export type CallEvents = {
   status: (label: string, connected?: boolean) => void;
   participant: (id: string, name: string) => HTMLElement;
@@ -16,7 +16,7 @@ export async function connectStudioCall(credentials: CallCredentials, stream: Me
     return { disconnect: async () => {}, mute: () => {} };
   }
   const clones = stream.getTracks().map(track => track.clone());
-  if (credentials.provider === 'p2p') {
+  if (credentials.provider === 'p2p' || credentials.provider === 'bucket') {
     if (!identity) { clones.forEach(t => t.stop()); throw new Error('Participant identity required'); }
     const { connectP2P } = await import('./p2p');
     return connectP2P(credentials.iceServers, new MediaStream(clones), events, identity);

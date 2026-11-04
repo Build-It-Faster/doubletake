@@ -1,4 +1,5 @@
 import type { Identity } from './local';
+import { bucketSession } from './bucket/session';
 let hostToken: (() => Promise<string | null>) | undefined;
 let tokenInFlight: Promise<string | null> | undefined;
 export const setHostToken = (get: () => Promise<string | null>) => { hostToken = get; tokenInFlight = undefined; };
@@ -16,6 +17,12 @@ async function availableHostToken() {
   } finally { clearTimeout(timeout); }
 }
 export async function api<T = any>(path: string, options: { method?: string; body?: unknown; identity?: Identity } = {}): Promise<T> {
+  const workspace = bucketSession();
+  if (options.identity?.workspace && options.identity.workspace !== workspace?.id) throw new Error('Reconnect the recording’s bucket to resume its uploads.');
+  if (workspace && (!options.identity || options.identity.workspace)) return workspace.request(path, options);
+  return managedApi<T>(path, options);
+}
+export async function managedApi<T = any>(path: string, options: { method?: string; body?: unknown; identity?: Identity } = {}): Promise<T> {
   const headers: Record<string, string> = {};
   if (options.body !== undefined) headers['Content-Type'] = 'application/json';
   if (options.identity) {

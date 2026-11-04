@@ -27,6 +27,7 @@
     "@clerk/backend": "^3.26.6",
     "@clerk/clerk-js": "^6.42.2",
     "@cloudflare/realtimekit": "^2.0.4",
+    "aws4fetch": "^1.0.20",
     "hono": "latest",
     "idb": "latest",
     "jose": "^6.2.14",

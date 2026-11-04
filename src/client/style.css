@@ -173,3 +173,7 @@
   .preflight-gain .tiny{font-size:11px;line-height:18px}
   .recorder-main>#local-stop{margin:0}
 }
+
+.connection-panel { margin-block: 1.5rem; }
+.bucket-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:1rem; margin-block:1rem; }
+.connection-panel details { margin-top:1rem; }

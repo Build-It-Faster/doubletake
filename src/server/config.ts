@@ -11,6 +11,7 @@ const defaults = {
   clerkPublishableKey: process.env.CLERK_PUBLISHABLE_KEY || '',
   clerkSecretKey: process.env.CLERK_SECRET_KEY || '',
   clerkJwtKey: process.env.CLERK_JWT_KEY || '',
+  credentialVaultKey: process.env.CREDENTIAL_VAULT_KEY || '',
   livekitUrl: process.env.LIVEKIT_URL || 'ws://localhost:7880',
   livekitKey: process.env.LIVEKIT_API_KEY || 'devkey',
   livekitSecret: process.env.LIVEKIT_API_SECRET || 'secret',
@@ -30,7 +31,7 @@ const defaults = {
 };
 export const config = new Proxy(defaults, { get: (target, key: keyof typeof defaults) => runtime()?.config[key] ?? target[key] });
 export function workerConfig(variables: Record<string, string | undefined>) {
-  return { ...defaults, serverless: true, authProvider: variables.AUTH_PROVIDER || 'clerk', clerkPublishableKey: variables.CLERK_PUBLISHABLE_KEY || '', clerkSecretKey: variables.CLERK_SECRET_KEY || '', clerkJwtKey: variables.CLERK_JWT_KEY || '', hostPassword: variables.HOST_PASSWORD || '', origin: variables.APP_ORIGIN || '', allowedOrigins: (variables.APP_ALLOWED_ORIGINS || '').split(',').filter(Boolean), callProvider: variables.CALL_PROVIDER || 'p2p', turnKeyId: variables.TURN_KEY_ID || '', turnKeyToken: variables.TURN_KEY_TOKEN || '', cloudflareAccount: variables.CLOUDFLARE_ACCOUNT_ID || '', cloudflareApp: variables.REALTIMEKIT_APP_ID || '', cloudflareToken: variables.CLOUDFLARE_API_TOKEN || '', cloudflarePreset: variables.REALTIMEKIT_PRESET || 'group_call_participant', googleClientId: variables.GOOGLE_CLIENT_ID || '', googleClientSecret: variables.GOOGLE_CLIENT_SECRET || '', hostEmails: (variables.HOST_EMAILS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean), maxChunkBytes: 8 * 1024 * 1024 };
+  return { ...defaults, serverless: true, authProvider: variables.AUTH_PROVIDER || 'clerk', clerkPublishableKey: variables.CLERK_PUBLISHABLE_KEY || '', clerkSecretKey: variables.CLERK_SECRET_KEY || '', clerkJwtKey: variables.CLERK_JWT_KEY || '', credentialVaultKey: variables.CREDENTIAL_VAULT_KEY || '', hostPassword: variables.HOST_PASSWORD || '', origin: variables.APP_ORIGIN || '', allowedOrigins: (variables.APP_ALLOWED_ORIGINS || '').split(',').filter(Boolean), callProvider: variables.CALL_PROVIDER || 'p2p', turnKeyId: variables.TURN_KEY_ID || '', turnKeyToken: variables.TURN_KEY_TOKEN || '', cloudflareAccount: variables.CLOUDFLARE_ACCOUNT_ID || '', cloudflareApp: variables.REALTIMEKIT_APP_ID || '', cloudflareToken: variables.CLOUDFLARE_API_TOKEN || '', cloudflarePreset: variables.REALTIMEKIT_PRESET || 'group_call_participant', googleClientId: variables.GOOGLE_CLIENT_ID || '', googleClientSecret: variables.GOOGLE_CLIENT_SECRET || '', hostEmails: (variables.HOST_EMAILS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean), maxChunkBytes: 8 * 1024 * 1024 };
 }
 export function secret() { return crypto.randomUUID() + crypto.randomUUID(); }
 export function hash(value: string) { return createHash('sha256').update(value).digest('hex'); }

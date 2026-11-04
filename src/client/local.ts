@@ -1,5 +1,5 @@
 import { openDB, type DBSchema } from 'idb';
-export type Identity = { room: string; participantId: string; token: string; isHost: boolean; name: string; roomName: string };
+export type Identity = { workspace?: string; room: string; participantId: string; token: string; isHost: boolean; name: string; roomName: string };
 export type LocalRecording = { id: string; room: string; identity: Identity; take: number; kind: 'av' | 'pcm'; mime: string; sampleRate?: number; started: number; stopped: number | null; expected: number; interrupted: boolean; synced: boolean; bytes: number; uploadedBytes: number; clockOffset: number; lastWritten: number };
 export type LocalChunk = { recording: string; seq: number; blob: Blob; uploaded: boolean };
 interface LocalDB extends DBSchema {

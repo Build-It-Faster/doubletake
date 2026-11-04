@@ -16,6 +16,7 @@ import type { Context } from 'hono';
 import { recordingStream, exportJob, getJob } from './export';
 import { signalTicket } from './signals';
 import { runtime } from './runtime';
+import { connections } from './connections';
 
 const id = z.uuid();
 const number = z.number().finite();
@@ -102,6 +103,7 @@ app.use('/api/rooms/:room/*', async (c, next) => {
   return exclusive(`room:${c.req.param('room')}`, next);
 });
 app.get('/api/health', c => c.json({ ok: true }));
+app.route('/api/connections', connections);
 app.get('/api/config', async c => c.json({ authenticated: await isAdmin(c), authProvider: config.authProvider, clerkPublishableKey: config.authProvider === 'clerk' ? config.clerkPublishableKey : '', clerkConfigured: clerkConfigured(), passwordConfigured: config.authProvider === 'legacy' && !!config.hostPassword, googleConfigured: config.authProvider === 'legacy' && googleConfigured(), callProvider: config.callProvider, callConfigured: callConfigured(), remuxAvailable: !config.serverless, maxParticipants: config.maxParticipants, maxChunkBytes: config.maxChunkBytes }));
 app.use('/api/auth/google/*', async (c, next) => { if (config.authProvider !== 'legacy') fail('Use Clerk to sign in', 404); await next(); });
 app.route('/api/auth/google', createGoogleAuth());

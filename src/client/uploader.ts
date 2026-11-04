@@ -55,17 +55,17 @@ export class Uploader {
       const signed = await api(`${base}/${rec.id}/chunks`, { ...opts, body: { seq: chunk.seq, size: chunk.blob.size, checksum } });
       if (!signed.uploaded) {
         if (signed.relay) this.useProxy = true;
-        if (!this.useProxy) {
+        if (!signed.alreadyPresent && (!this.useProxy || rec.identity.workspace)) {
           try {
             const response = await fetch(signed.url, { method: 'PUT', headers: signed.headers, body: chunk.blob, signal: AbortSignal.timeout(120000) });
-            if (!response.ok) throw new Error(`Bucket upload failed (${response.status}). Check storage credentials.`);
+            if (!response.ok && !(rec.identity.workspace && response.status === 412)) throw new Error(`Bucket upload failed (${response.status}). Check storage credentials.`);
           } catch (error) {
-            if (!(error instanceof TypeError) || !navigator.onLine) throw error;
+            if (rec.identity.workspace || !(error instanceof TypeError) || !navigator.onLine) throw error;
             this.useProxy = true;
             this.changed('Direct upload unavailable (CORS/network). Using the authenticated server relay.');
           }
         }
-        if (this.useProxy) {
+        if (this.useProxy && !rec.identity.workspace) {
           const response = await fetch(`/api${base}/${rec.id}/chunks/${chunk.seq}/proxy`, {
             method: 'POST', headers: { Authorization: `Bearer ${rec.identity.token}`, 'X-Participant-Id': rec.identity.participantId, 'Content-Type': 'application/octet-stream' },
             body: chunk.blob, signal: AbortSignal.timeout(120000),
