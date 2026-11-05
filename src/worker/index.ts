@@ -15,6 +15,11 @@ const signal = z.object({ to: z.uuid(), connection: z.uuid(), data: z.union([
   z.object({ candidate: z.object({ candidate: z.string().max(8000), sdpMid: z.string().nullable().optional(), sdpMLineIndex: z.number().int().nullable().optional(), usernameFragment: z.string().nullable().optional() }).nullable() }),
 ]) });
 const variables = (env: Env) => Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+const disabled = (env: Env) => {
+  const value = (env as Env & { SITE_ENABLED?: string | boolean }).SITE_ENABLED;
+  return value === false || value === 'false';
+};
+const maintenance = () => new Response('Doubletake is temporarily offline.', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
 
 export class RoomCoordinator extends DurableObject<Env> {
   private presence = new Map<string, Presence>();
@@ -29,6 +34,7 @@ export class RoomCoordinator extends DurableObject<Env> {
     }
   }
   async fetch(request: Request) {
+    if (disabled(this.env)) return maintenance();
     const vars = variables(this.env), config = workerConfig(vars);
     // Room-owned records have exactly one writer. Auth/catalog records can change in another actor.
     const state = /^\/api\/rooms\/[a-f0-9-]+(?:\/|$)/.test(new URL(request.url).pathname) ? this.roomState : new BucketState();
@@ -86,6 +92,7 @@ export class RoomCoordinator extends DurableObject<Env> {
     } catch { return Response.json({ error: 'Invalid or expired signaling ticket' }, { status: 401 }); }
   }
   webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) {
+    if (disabled(this.env)) { socket.close(1008, 'Studio offline'); return; }
     if (typeof message !== 'string' || message.length > 24000) { socket.close(1009, 'Signal too large'); return; }
     try {
       const input = signal.parse(JSON.parse(message));
@@ -112,6 +119,7 @@ export class RoomCoordinator extends DurableObject<Env> {
 
 export default {
   async fetch(request: Request, env: Env) {
+    if (disabled(env)) return maintenance();
     const url = new URL(request.url);
     if (url.pathname.startsWith('/api/')) {
       const room = url.pathname.match(/^\/api\/rooms\/([a-f0-9-]+)(?:\/|$)/)?.[1];

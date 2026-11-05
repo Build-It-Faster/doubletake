@@ -2,6 +2,11 @@ variable "account_id" {
   type        = string
   description = "Cloudflare account ID."
 }
+variable "site_enabled" {
+  type        = bool
+  default     = false
+  description = "Explicit public launch switch. False serves maintenance and disables workers.dev."
+}
 variable "clerk_enabled" {
   type    = bool
   default = false

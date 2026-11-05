@@ -56,6 +56,7 @@ resource "random_password" "credential_vault" {
 }
 locals {
   variables = {
+    SITE_ENABLED          = tostring(var.site_enabled)
     APP_ORIGIN            = var.app_origin
     APP_ALLOWED_ORIGINS   = join(",", var.extra_origins)
     AUTH_PROVIDER         = var.clerk_enabled ? "clerk" : "legacy"
@@ -129,7 +130,7 @@ resource "cloudflare_workers_script" "capture" {
 resource "cloudflare_workers_script_subdomain" "capture" {
   account_id       = var.account_id
   script_name      = cloudflare_workers_script.capture.script_name
-  enabled          = true
+  enabled          = var.site_enabled
   previews_enabled = false
 }
 resource "cloudflare_workers_custom_domain" "capture" {

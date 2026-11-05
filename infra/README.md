@@ -1,3 +1,5 @@
+The managed site is opt-in. Set the `site_enabled` variable to serve the app on the configured custom domain. The workers.dev route and preview URLs are disabled.
+
 # Serverless deployment
 
 OpenTofu owns the Cloudflare bucket, CORS, bucket-scoped object token, TURN key, Worker and Durable Object namespace, and optional custom domain. Build artifacts include the UI, so there is one application deployment and no VPS or media server.
