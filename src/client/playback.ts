@@ -15,6 +15,7 @@ export class RecordingPlayback {
     if (this.objectUrl) URL.revokeObjectURL(this.objectUrl);
     this.objectUrl = undefined;
   }
+  dispose() { this.generation++; this.release(); if (this.dialog.open) this.dialog.close(); }
   async open(options: { title: string; mime: string; source: 'local' | 'bucket'; interrupted: boolean; load: () => Promise<Blob | string> }) {
     const generation = ++this.generation;
     this.release();

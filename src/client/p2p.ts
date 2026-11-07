@@ -6,7 +6,7 @@ import { bucketSignals, type SignalSocket } from './bucket/signals';
 
 type Peer = { id: string; name: string; connection: string };
 type Link = { peer: Peer; pc: RTCPeerConnection; candidates: RTCIceCandidateInit[]; queue: Promise<void>; retry?: ReturnType<typeof setTimeout> };
-export async function connectP2P(iceServers: RTCIceServer[], stream: MediaStream, events: CallEvents, identity: Identity): Promise<StudioCall> {
+export async function connectP2P(iceServers: RTCIceServer[], stream: MediaStream, events: CallEvents, identity: Identity, signal?: AbortSignal): Promise<StudioCall> {
   const links = new Map<string, Link>();
   let socket: SignalSocket | undefined, stopped = false, connected = false;
   let retry: ReturnType<typeof setTimeout> | undefined, ping: ReturnType<typeof setInterval> | undefined, relayRefresh: ReturnType<typeof setInterval> | undefined, backoff = 1000;
@@ -46,6 +46,7 @@ export async function connectP2P(iceServers: RTCIceServer[], stream: MediaStream
     if (identity.participantId < peer.id) link.queue = offer(link).catch(() => events.status('CALL CONNECTION FAILED'));
   };
   const disconnect = async () => {
+    signal?.removeEventListener('abort', abort); clearTimeout(timeout);
     stopped = true; clearTimeout(retry); clearInterval(ping); clearInterval(relayRefresh); socket?.close();
     for (const id of [...links.keys()]) remove(id);
     stream.getTracks().forEach(track => track.stop());
@@ -53,6 +54,9 @@ export async function connectP2P(iceServers: RTCIceServer[], stream: MediaStream
   let ready!: () => void, failed!: (error: Error) => void;
   const firstConnection = new Promise<void>((resolve, reject) => { ready = resolve; failed = reject; });
   const timeout = setTimeout(() => { if (!connected) { failed(new Error('P2P signaling could not connect')); void disconnect(); } }, 20000);
+  const abort = () => { failed(new DOMException('Call canceled', 'AbortError')); void disconnect(); };
+  signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) abort();
   async function open() {
     if (stopped) return;
     try {

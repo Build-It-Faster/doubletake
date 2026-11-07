@@ -26,4 +26,5 @@ export class DevicePreview {
     this.stream?.getTracks().forEach(t => t.stop()); this.stream = undefined;
     this.video.srcObject = null; this.meter.value = 0;
   }
+  async dispose() { await this.stop(); this.levels.dispose(); }
 }

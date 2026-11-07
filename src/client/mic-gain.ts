@@ -20,8 +20,10 @@ export class MicGainMeter {
   private hits = 0;
   private frame = 0;
   private observer: ResizeObserver;
+  private resetButtons: HTMLElement[];
   constructor() {
-    document.querySelectorAll<HTMLElement>('[data-mic-reset]').forEach(button => { button.onclick = () => this.reset(); });
+    this.resetButtons = [...document.querySelectorAll<HTMLElement>('[data-mic-reset]')];
+    this.resetButtons.forEach(button => { button.onclick = () => this.reset(); });
     this.observer = new ResizeObserver(() => this.scheduleDraw());
     document.querySelectorAll('canvas[data-mic-chart]').forEach(canvas => this.observer.observe(canvas));
     this.reset();
@@ -41,6 +43,10 @@ export class MicGainMeter {
     this.source?.disconnect(); this.sink?.disconnect();
     this.node = undefined; this.source = undefined; this.sink = undefined;
     this.reset();
+  }
+  dispose() {
+    this.disconnect(); this.observer.disconnect(); cancelAnimationFrame(this.frame);
+    this.resetButtons.forEach(button => { button.onclick = null; }); this.resetButtons = [];
   }
   private reset() {
     this.points = []; this.hits = 0;
