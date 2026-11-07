@@ -37,7 +37,7 @@ Export the sensitive browser connection to a private file:
 (umask 077; tofu -chdir=infra/bring-your-own output -json browser_connection > connection.private.json)
 ```
 
-In the static app, choose **Load your OpenTofu connection JSON**. The app reads the file into memory; it does not upload it to the site host or persist its contents. Alternatively enter the account ID, bucket, folder, access key ID and secret key manually, plus optional issuer URL and issuer access token. Do not enter your account-wide bootstrap token in the app.
+In the static app, choose **Load your OpenTofu connection JSON**, or paste the contents into **Paste connection JSON** and select **Connect pasted JSON**. The app reads the file into memory; it does not upload it to the site host or persist its contents. Alternatively enter the account ID, bucket, folder, access key ID and secret key manually, plus optional issuer URL and issuer access token. Do not enter your account-wide bootstrap token in the app.
 
 The host gets short-lived TURN credentials from their issuer and publishes only those expiring credentials in the studio's public control area for invited participants. Guests never receive the issuer access token, Cloudflare TURN key, or host R2 parent secret. Hosts refresh relay credentials while connected; guests can read those updates. When the host is absent and credentials expire, callers may fall back to STUN. Recording and uploads are independent of relay availability.
 

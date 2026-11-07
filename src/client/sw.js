@@ -2,7 +2,7 @@
 const BASE = new URL('./', self.location.href).pathname;
 const NAMESPACE = `doubletake:${BASE}:`;
 const CACHE = NAMESPACE + '__BUILD_VERSION__';
-const ASSETS = ['', 'app.js', 'style.css', 'pcm-worklet.js', 'mic-meter-worklet.js'].map(name => BASE + name);
+const ASSETS = ['', '__APP_ASSET__', '__STYLE_ASSET__', 'pcm-worklet.js', 'mic-meter-worklet.js'].map(name => BASE + name);
 self.addEventListener('install', event => { event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS))); });
 self.addEventListener('activate', event => {
   event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith(NAMESPACE) && key !== CACHE).map(key => caches.delete(key)))));

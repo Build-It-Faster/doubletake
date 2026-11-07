@@ -4,12 +4,19 @@ import { createHash, createHmac } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 const servedAssets: string[] = [];
+const isAsset = (asset: string) => ['index.html', 'app.js', 'style.css', 'pcm-worklet.js', 'mic-meter-worklet.js', 'sw.js'].includes(asset) || /^(?:app\.[a-f0-9]{16}\.js|style\.[a-f0-9]{16}\.css)$/.test(asset);
+let legacyBuild = false;
+const legacyWorker = (await readFile('src/client/sw.js', 'utf8')).replace('__APP_ASSET__', 'app.js').replace('__STYLE_ASSET__', 'style.css').replace('__BUILD_VERSION__', 'legacy-test');
 const server = createServer(async (req, res) => {
   const path = new URL(req.url || '/', 'http://localhost').pathname;
   const asset = path === '/doubletake/' ? 'index.html' : path.startsWith('/doubletake/') ? path.slice('/doubletake/'.length) : '';
-  if (!['index.html', 'app.js', 'style.css', 'pcm-worklet.js', 'mic-meter-worklet.js', 'sw.js'].includes(asset)) { res.writeHead(404); res.end(); return; }
+  if (!isAsset(asset)) { res.writeHead(404); res.end(); return; }
   servedAssets.push(asset);
   res.setHeader('Content-Type', asset.endsWith('.html') ? 'text/html' : asset.endsWith('.css') ? 'text/css' : 'text/javascript');
+  res.setHeader('Cache-Control', 'no-cache');
+  if (legacyBuild && asset === 'index.html') { res.end('<h1>Previous client</h1><script src="./app.js"></script>'); return; }
+  if (legacyBuild && asset === 'app.js') { res.end('window.legacyClient = true;'); return; }
+  if (legacyBuild && asset === 'sw.js') { res.end(legacyWorker); return; }
   res.end(await readFile('dist/' + asset));
 });
 await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -21,13 +28,42 @@ const browser = await chromium.launch({ headless: true, args: ['--use-fake-ui-fo
 const errors: string[] = [], apiCalls: string[] = [], loadedAssets: string[] = [];
 const disconnected = new Set<BrowserContext>();
 try {
+  // Reproduce an existing user's cache-first worker. A regular refresh must
+  // load the new UI while the replacement worker waits and local data survives.
+  legacyBuild = true;
+  const upgradeContext = await browser.newContext({ serviceWorkers: 'allow' });
+  const upgrade = await upgradeContext.newPage();
+  await upgrade.goto(base);
+  await upgrade.evaluate(async () => { await navigator.serviceWorker.register('./sw.js'); await navigator.serviceWorker.ready; });
+  await upgrade.reload();
+  assert.ok(await upgrade.evaluate(() => !!navigator.serviceWorker.controller));
+  await upgrade.evaluate(async () => {
+    const request = indexedDB.open('saved-media-sentinel', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('recordings');
+    const db = await new Promise<IDBDatabase>(resolve => { request.onsuccess = () => resolve(request.result); });
+    const tx = db.transaction('recordings', 'readwrite'); tx.objectStore('recordings').put('keep saved media', 'sentinel');
+    await new Promise<void>(resolve => { tx.oncomplete = () => resolve(); }); db.close();
+  });
+  legacyBuild = false;
+  await upgrade.reload();
+  await expect(upgrade.getByLabel('Paste connection JSON')).toBeVisible();
+  await expect.poll(() => upgrade.evaluate(async () => !!(await navigator.serviceWorker.getRegistration())?.waiting)).toBe(true);
+  assert.ok(await upgrade.evaluate(async () => (await (await caches.match('/doubletake/app.js'))!.text()).includes('legacyClient')));
+  assert.equal(await upgrade.evaluate(async () => {
+    const request = indexedDB.open('saved-media-sentinel');
+    const db = await new Promise<IDBDatabase>(resolve => { request.onsuccess = () => resolve(request.result); });
+    const read = db.transaction('recordings').objectStore('recordings').get('sentinel');
+    const result = await new Promise(resolve => { read.onsuccess = () => resolve(read.result); }); db.close(); return result;
+  }), 'keep saved media');
+  await upgradeContext.close();
   const ctx = await browser.newContext({ serviceWorkers: 'block', permissions: ['camera', 'microphone', 'clipboard-read', 'clipboard-write'] });
+  ctx.setDefaultTimeout(15000);
   await ctx.route(origin + '/**', async route => {
     const url = new URL(route.request().url());
     if (url.pathname.includes('/api/')) { apiCalls.push(url.pathname); return route.fulfill({ status: 404 }); }
     if (!url.pathname.startsWith('/doubletake/')) return route.fulfill({ status: 404 });
     const asset = url.pathname.slice('/doubletake/'.length) || 'index.html';
-    if (!['index.html', 'app.js', 'style.css', 'pcm-worklet.js', 'mic-meter-worklet.js', 'sw.js'].includes(asset)) return route.fulfill({ status: 404 });
+    if (!isAsset(asset)) return route.fulfill({ status: 404 });
     loadedAssets.push(asset);
     await route.fulfill({ path: 'dist/' + asset, contentType: asset.endsWith('.html') ? 'text/html' : asset.endsWith('.css') ? 'text/css' : 'text/javascript' });
   });
@@ -66,31 +102,75 @@ try {
   };
   await ctx.route(`https://${account}.r2.cloudflarestorage.com/**`, bucketRoute);
   const p = await ctx.newPage(); p.on('pageerror', error => errors.push(error.message));
+  await p.setViewportSize({ width: 390, height: 844 });
   await p.goto(base + '?studio=' + crypto.randomUUID());
-  await expect(p.locator('#bucket-form')).toBeVisible();
+  await expect(p.locator('#connection-screen')).toBeVisible();
+  await expect(p.locator('#bucket-form')).toBeHidden();
   await expect(p.locator('#studio')).toBeHidden();
   await p.goto(base);
-  await expect(p.getByRole('button', { name: 'Connect R2 bucket' })).toBeVisible();
+  await expect(p.getByRole('button', { name: 'Connect pasted JSON' })).toBeVisible();
+  await expect(p.locator('#device-status')).toBeHidden();
   assert.equal(await p.getByText('Sign in with Clerk').count(), 0);
   await p.locator('#bucket-file').setInputFiles({ name: 'broken.json', mimeType: 'application/json', buffer: Buffer.from(`{"secretAccessKey":"${connection.secretAccessKey}`) });
   await expect(p.locator('#notice-message')).toHaveText('Connection file is not valid JSON.');
+  await p.getByLabel('Paste connection JSON').fill(`{"secretAccessKey":"${connection.secretAccessKey}`);
+  await p.getByRole('button', { name: 'Connect pasted JSON' }).click();
+  await expect(p.locator('#notice-message')).toHaveText('Connection JSON is not valid JSON.');
   await p.locator('#bucket-file').setInputFiles({ name: 'connection.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(connection)) });
   await expect(p.locator('#bucket-status')).toContainText('Connected:');
-  await p.getByRole('button', { name: 'Dismiss notification' }).click();
+  await expect(p.locator('#bucket-json')).toHaveValue('');
+  await expect(p.locator('#connection-screen')).toBeHidden();
+  await expect(p.locator('#sessions-heading')).toBeVisible();
+  await expect(p.locator('#sessions-heading')).toBeFocused();
+  await expect(p.getByRole('button', { name: 'Create session', exact: true })).toBeInViewport();
+  for (const width of [320, 390, 768, 1280]) {
+    await p.setViewportSize({ width, height: 844 });
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Sessions overflow at ${width}px`);
+    await expect(p.locator('#connection-screen')).toBeHidden();
+  }
+  await p.screenshot({ path: '/tmp/doubletake-sessions-desktop.png', fullPage: true });
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.screenshot({ path: '/tmp/doubletake-sessions-mobile.png', fullPage: true });
+  // A transient bucket outage stays on Sessions rather than returning to login.
+  disconnected.add(ctx); await ctx.setOffline(true);
+  await p.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect(p.getByText('Could not refresh your sessions.', { exact: false })).toBeVisible();
+  await expect(p.locator('#connection-screen')).toBeHidden();
+  await ctx.setOffline(false); disconnected.delete(ctx);
+  await p.getByRole('button', { name: 'Try again', exact: true }).click();
+  await expect(p.getByText('Could not refresh your sessions.', { exact: false })).toBeHidden();
   await p.getByLabel('Session name').fill('Static Pages studio');
   await p.getByRole('button', { name: 'Create session' }).click();
   await expect(p.locator('#studio')).toBeVisible();
   assert.equal(new URL(p.url()).pathname, '/doubletake/'); assert.ok(new URL(p.url()).searchParams.has('studio'));
-  await p.getByLabel('Your name').fill('Host');
-  await p.getByRole('button', { name: 'Enter studio' }).click();
-  await expect(p.locator('#in-studio')).toBeVisible({ timeout: 20000 });
+  await expect(p.locator('#connection-screen')).toBeHidden();
+  await expect(p.locator('#studio-name')).toBeFocused();
+  await p.screenshot({ path: '/tmp/doubletake-preflight-mobile.png', fullPage: true });
+  // Closing/reopening is available before joining and must retain media nodes.
+  await p.locator('#preview-video').evaluate(video => { (window as typeof window & { originalPreview: Element }).originalPreview = video; });
+  await p.locator('.session-menu > summary').click();
+  await p.getByRole('button', { name: 'Close studio', exact: true }).click();
+  await expect(p.locator('#closed-notice')).toBeVisible();
+  await expect(p.getByRole('button', { name: 'Enter studio' })).toBeDisabled();
+  await p.locator('#closed-notice').getByRole('button', { name: 'Reopen studio' }).click();
+  await expect(p.locator('#closed-notice')).toBeHidden();
+  assert.ok(await p.locator('#preview-video').evaluate(video => video === (window as typeof window & { originalPreview: Element }).originalPreview));
+  // A host can invite someone without granting camera/microphone access.
   await p.getByRole('button', { name: 'Copy guest invite' }).click();
   await expect(p.locator('#notice-message')).toContainText('Guest invite copied');
   const inviteURL = await p.evaluate(() => navigator.clipboard.readText());
   const invite = JSON.parse(Buffer.from(new URLSearchParams(new URL(inviteURL).hash.slice(1)).get('bucket')!, 'base64').toString());
   assert.ok(!JSON.stringify(invite).includes(connection.secretAccessKey));
   assert.equal(new URL(inviteURL).pathname, '/doubletake/');
+  await p.getByRole('button', { name: 'Check camera & microphone', exact: true }).click();
+  await expect(p.getByText('Devices checked', { exact: true })).toBeVisible();
+  assert.ok(await p.locator('#preview-video').evaluate((video: HTMLVideoElement) => !!video.srcObject));
+  await p.getByLabel('Your name').fill('Host');
+  await p.getByRole('button', { name: 'Enter studio' }).click();
+  await expect(p.locator('#in-studio')).toBeVisible({ timeout: 20000 });
+  await expect(p.locator('#nav-sessions')).toBeDisabled();
   const guestContext = await browser.newContext({ serviceWorkers: 'block', permissions: ['camera', 'microphone'] });
+  guestContext.setDefaultTimeout(15000);
   await guestContext.addInitScript(() => {
     const tracked = window as typeof window & { callTracks: MediaStreamTrack[] }; tracked.callTracks = [];
     const clone = MediaStreamTrack.prototype.clone;
@@ -100,12 +180,14 @@ try {
   const guest = await guestContext.newPage(); guest.on('pageerror', error => errors.push(error.message));
   await guest.goto(inviteURL);
   await expect(guest.locator('#studio')).toBeVisible();
+  await expect(guest.locator('#connection-screen')).toBeHidden();
+  await expect(guest.getByText('No account or bucket setup needed.', { exact: false })).toBeVisible();
   assert.equal(new URL(guest.url()).hash, '');
   await guest.getByLabel('Your name').fill('Guest');
   await guest.getByRole('button', { name: 'Enter studio' }).click();
   await expect(guest.locator('#in-studio')).toBeVisible({ timeout: 20000 });
-  await expect(p.locator('#call-state')).toHaveText('P2P CALL CONNECTED', { timeout: 30000 });
-  await expect(guest.locator('#call-state')).toHaveText('P2P CALL CONNECTED', { timeout: 30000 });
+  await expect(p.locator('#call-state')).toHaveText('Call connected', { timeout: 30000 });
+  await expect(guest.locator('#call-state')).toHaveText('Call connected', { timeout: 30000 });
   assert.equal(await guest.locator('#record').count(), 0);
   await p.getByRole('button', { name: 'Start recording' }).click();
   await expect(p.locator('#record-state')).toContainText('Recording on this device');
@@ -147,6 +229,7 @@ try {
   await p.getByRole('tab', { name: 'Takes' }).focus(); await p.keyboard.press('Home');
   await expect(p.getByRole('tab', { name: 'Studio' })).toBeFocused();
   await expect(p.locator('#studio-screen')).toBeVisible();
+  await p.setViewportSize({ width: 1280, height: 900 });
   await p.screenshot({ path: '/tmp/doubletake-foldkit-desktop.png', fullPage: true });
   await p.setViewportSize({ width: 390, height: 844 });
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -154,6 +237,7 @@ try {
   assert.ok([...loadedAssets, ...servedAssets].includes('pcm-worklet.js')); assert.ok([...loadedAssets, ...servedAssets].includes('mic-meter-worklet.js'));
   await p.reload();
   await expect(p.locator('#home')).toBeVisible(); await expect(p.locator('#bucket-secret')).toHaveValue('');
+  await p.screenshot({ path: '/tmp/doubletake-paste-json-mobile.png', fullPage: true });
   const stored = await p.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }));
   assert.ok(!stored.includes(connection.secretAccessKey));
   await p.locator('#device-status > summary').click();
@@ -163,6 +247,12 @@ try {
   await expect(p.locator('#playback-status')).toContainText('Playing from this device');
   await p.getByRole('button', { name: 'Close recording preview' }).click();
   await ctx.setOffline(false); disconnected.delete(ctx);
+  await p.locator('#device-status > summary').click();
+  await p.getByLabel('Paste connection JSON').fill(JSON.stringify(connection));
+  await p.getByRole('button', { name: 'Connect pasted JSON' }).click();
+  await expect(p.locator('#studio')).toBeVisible();
+  await expect(p.locator('#bucket-json')).toHaveValue('');
+  await expect(p.locator('#bucket-secret')).toHaveValue('');
   await guest.reload();
   await expect(guest.locator('#home')).toBeVisible();
   await expect(guest.locator('#bucket-secret')).toHaveValue('');
@@ -172,10 +262,33 @@ try {
   await guest.getByRole('button', { name: 'Enter studio' }).click();
   await expect(guest.locator('#in-studio')).toBeVisible();
   await guest.getByRole('button', { name: 'Leave studio' }).click();
-  await expect(guest.locator('#greenroom')).toBeVisible();
+  await expect(guest.locator('#takes-screen')).toBeVisible();
+  await expect(guest.locator('#in-studio')).toBeHidden();
   await expect(guest.locator('#videos')).toBeEmpty();
   await expect.poll(() => guest.evaluate(() => (window as typeof window & { callTracks: MediaStreamTrack[] }).callTracks.every(track => track.readyState === 'ended'))).toBe(true);
   assert.equal(await guest.locator('#preview-video').evaluate((video: HTMLVideoElement) => video.srcObject), null);
+  const expired = { ...invite, expires: Date.now() - 1000 };
+  await guest.goto(base + '?studio=' + crypto.randomUUID() + '#bucket=' + encodeURIComponent(Buffer.from(JSON.stringify(expired)).toString('base64')));
+  await expect(guest.locator('#connection-screen')).toBeVisible();
+  await expect(guest.locator('#notice-message')).toContainText('invalid or expired');
+  await expect(guest.locator('#device-status')).toBeVisible();
+  await guest.getByRole('button', { name: 'On this device', exact: true }).click();
+  await expect(guest.getByRole('button', { name: 'Preview local', exact: true })).toHaveCount(2);
+  await p.getByRole('button', { name: 'Doubletake home' }).click();
+  await expect(p.locator('#sessions-heading')).toBeVisible();
+  await expect(p.locator('#connection-screen')).toBeHidden();
+  await p.getByRole('button', { name: 'Review takes: Static Pages studio' }).click();
+  await expect(p.locator('#takes-screen')).toBeVisible();
+  await expect(p.locator('#in-studio')).toBeHidden();
+  await p.getByRole('button', { name: 'Doubletake home' }).click();
+  await p.locator('#connection-settings > summary').click();
+  await p.getByRole('button', { name: 'Disconnect bucket' }).click();
+  await expect(p.locator('#connection-screen')).toBeVisible();
+  await expect(p.locator('#sessions-screen')).toBeHidden();
+  await expect(p.locator('#bucket-json')).toHaveValue('');
+  await expect(p.locator('#device-status')).toBeVisible();
+  assert.equal(await p.locator('#device-status').evaluate(el => getComputedStyle(el).position), 'static');
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(apiCalls, []); assert.deepEqual(errors, []);
   console.log('Foldkit: Pages subpath, scoped guest credentials, two-browser P2P, offline capture/upload recovery, playback, keyboard tabs, mobile layout and zero hosted API calls passed');
 } finally { await browser.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }

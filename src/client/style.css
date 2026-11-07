@@ -54,7 +54,7 @@
   .how>div:not(:first-child){@apply mt-6 flex gap-5}.how b{@apply pt-0.5 font-mono text-[10px] font-normal text-muted-foreground}.how span{@apply text-sm font-medium}.how small{@apply mt-1 block text-xs font-normal text-muted-foreground}
   .sessions{@apply mt-12}.section-head{@apply mb-4 flex items-end justify-between gap-4}.section-head h2{@apply mt-2}.section-head h2 span{@apply ml-2 font-mono text-xs text-muted-foreground}
   .room-list,.tracks{@apply border-t border-border}.room-row{@apply flex items-center gap-5 border-b border-border py-5}.room-icon{@apply grid size-9 place-items-center rounded-sm border border-border text-lg text-primary}.room-info{@apply min-w-0 flex-1}.room-info h3{@apply text-sm font-medium}.room-info p{@apply mt-1 text-xs text-muted-foreground}
-  .notice{@apply fixed top-4 left-1/2 z-50 w-[min(580px,90vw)] -translate-x-1/2 rounded-md border border-destructive/30 bg-card px-5 py-4 text-sm text-destructive shadow-lg}.notice.good{@apply border-primary/30 text-primary}
+  .notice{@apply rounded-md border border-destructive/30 bg-card px-5 py-4 text-sm text-destructive}.notice.good{@apply border-primary/30 text-primary}
   .studio-heading{@apply mb-7 flex items-end justify-between gap-6}.studio-heading h1{@apply mt-3 text-[clamp(25px,3vw,40px)] leading-tight font-medium tracking-[-0.04em]}.back{@apply font-mono text-[10px] text-muted-foreground}.studio-actions{@apply flex flex-wrap items-center justify-end gap-3}.pill{@apply rounded-sm border border-border px-2.5 py-1.5 font-mono text-[9px] tracking-wide text-muted-foreground}.pill.live{@apply border-primary/30 bg-accent text-primary}
   .join-fields{@apply grid grid-cols-3 gap-5}.join-footer{@apply mt-6 flex items-center justify-between gap-8 border-t border-border pt-5}.join-footer .hint{@apply max-w-xl}
   .preflight{@apply mt-7 grid grid-cols-2 items-start gap-7}.preview-frame{@apply relative grid aspect-video min-h-48 place-items-center overflow-hidden rounded bg-[#202822]}.preview-frame video{@apply size-full object-cover;transform:scaleX(-1)}.preview-frame>span{@apply absolute right-3 bottom-3 left-3 rounded bg-black/60 px-3 py-2 font-mono text-[10px] text-white}.preflight meter{@apply max-w-36}
@@ -73,13 +73,13 @@
 @media(max-width:500px){.topbar{height:68px}.brand{font-size:22px}.system{display:none}main,.recovery{padding-top:30px}.hero h1{font-size:46px}.hero p{font-size:13px}.panel{padding:20px}.input-row{flex-direction:column}.studio-heading{flex-direction:column;gap:16px}.studio-actions{max-width:none;justify-content:flex-start}.join-footer{flex-direction:column;align-items:stretch;gap:10px}.stage-controls{flex-wrap:wrap}.stage-controls .secondary{padding:10px}.video-tile{min-height:150px}.video-tile:only-child{min-height:280px}.track-status{display:none}.track-info{min-width:180px}.track-actions{gap:10px}.room-icon{display:none}.room-row .secondary{padding:10px}.room-row{gap:12px}.room-info h3{font-size:12px}.room-info p{font-size:10px}.preflight .flex{flex-wrap:wrap}.section-head{align-items:flex-start}#recording-playback{padding:20px}.playback-heading h2{font-size:18px}footer{font-size:8px;align-items:flex-start}.eyebrow{font-size:9px}}
 
 @layer components {
-  body{@apply pb-28}.topbar{@apply h-16}.page-heading{@apply mb-7 flex items-center justify-between gap-4}.page-heading h1{@apply text-3xl font-medium tracking-tight}
+  .topbar{@apply h-16}.page-heading{@apply mb-7 flex items-center justify-between gap-4}.page-heading h1{@apply text-3xl font-medium tracking-tight}
   .auth-gate{@apply max-w-md rounded-md border border-border bg-card p-6}.auth-gate h2{@apply mb-4}.new-session{@apply mb-10 max-w-2xl}.new-session label{@apply mt-0}.session-index .section-head h2{@apply text-sm}.session-state{@apply font-mono text-[10px] text-muted-foreground}.room-row{@apply gap-5}.room-row .track-actions{@apply min-w-32}.empty-state{@apply py-12 text-sm text-muted-foreground}.empty-state h3{@apply mb-2 text-lg font-medium text-foreground}.empty-state p{@apply mb-5}
   .session-tabs{@apply mb-6 flex gap-7 border-b border-border}.session-tabs [role=tab]{@apply -mb-px border-0 border-b-2 border-transparent bg-transparent px-0 pt-2 pb-4 text-sm text-muted-foreground}.session-tabs [aria-selected=true]{@apply border-primary font-medium text-primary}.session-tabs span{@apply ml-1 font-mono text-xs text-muted-foreground}
   .studio-heading{@apply mb-5}.studio-heading h1{@apply mt-0}.studio-actions{@apply gap-4}.session-menu,.asset-options{@apply relative}.session-menu>summary,.asset-options>summary{@apply cursor-pointer py-2 text-xs text-muted-foreground}.session-menu>div,.asset-options>div{@apply absolute right-0 z-20 flex min-w-48 flex-col items-start gap-2 rounded border border-border bg-card p-4 shadow-sm}.session-menu>div button,.asset-options>div button{@apply min-h-7 text-left}
   .recorder-panel .record-state{@apply mt-0}.recorder-panel #review-last-take{@apply mt-3 w-full}.people-heading{@apply mt-7 mb-2 flex items-center justify-between border-t border-border pt-4}.people-heading h2{@apply text-xs font-medium}.people-heading .hint{@apply my-0 text-[10px]}.recorder-panel .person-row{@apply flex-wrap}.recorder-panel .person-row>span:not(.presence){@apply text-[10px]}.recorder-panel .person-row small{@apply max-w-full text-left}.person-error{@apply w-full text-destructive!}.recorder-panel .mic-details{@apply mt-4}.stage-controls meter{@apply w-14}
   .takes-heading{@apply mb-5}.take-group{@apply mb-6 rounded-md border border-border bg-card px-6 py-4}.take-heading{@apply mb-2 flex items-center justify-between gap-4}.take-heading h3{@apply text-lg font-medium tracking-tight}.take-person{@apply mt-5}.take-person h4{@apply mb-1 text-sm font-medium}.take-person .track-row{@apply py-4}.take-person:last-child .track-row:last-child{@apply border-b-0}.take-person .track-info small{@apply mt-0}.take-person .track-status{@apply text-[11px]}.take-person .secondary{@apply px-3 py-2}.asset-options>summary{@apply px-2}.take-person .track-actions{@apply gap-2}.takes-list>.empty-state{@apply text-center}
-  .device-status{@apply fixed bottom-4 left-1/2 z-30 w-[min(1320px,calc(100%-32px))] -translate-x-1/2 rounded-md border border-border bg-card shadow-sm}.device-status>summary{@apply flex min-h-14 list-none items-center gap-3 px-5 py-4 text-xs text-foreground}.device-status>summary::-webkit-details-marker{display:none}.device-dot{@apply size-2 shrink-0 rounded-full bg-primary}.device-status.is-recording .device-dot{@apply bg-destructive;animation:pulse 1.5s infinite}.device-status.is-recording #device-status-label{@apply text-destructive}.device-percent{@apply ml-auto shrink-0 font-mono text-[10px] text-muted-foreground}.device-disclosure{@apply shrink-0 text-[11px] text-primary}.device-status[open]>summary{@apply border-b border-border}.device-panel{@apply max-h-[65vh] overflow-y-auto px-5 py-5}.device-panel .section-head h2{@apply mt-0 text-base}.device-panel .recovery-row{@apply py-4}.device-panel .recovery-row:last-child{@apply border-b-0}.device-panel .storage-details{@apply mt-4}.device-panel .storage-details .metric{@apply max-w-md}.device-panel #recovery-upload-summary{@apply mb-4}.device-panel .track-info strong{@apply break-words}
+  .device-status{@apply rounded-md border border-border bg-card}.device-status>summary{@apply flex min-h-14 list-none items-center gap-3 px-5 py-4 text-xs text-foreground}.device-status>summary::-webkit-details-marker{display:none}.device-dot{@apply size-2 shrink-0 rounded-full bg-primary}.device-status.is-recording .device-dot{@apply bg-destructive;animation:pulse 1.5s infinite}.device-status.is-recording #device-status-label{@apply text-destructive}.device-percent{@apply ml-auto shrink-0 font-mono text-[10px] text-muted-foreground}.device-disclosure{@apply shrink-0 text-[11px] text-primary}.device-status[open]>summary{@apply border-b border-border}.device-panel{@apply max-h-[65vh] overflow-y-auto px-5 py-5}.device-panel .section-head h2{@apply mt-0 text-base}.device-panel .recovery-row{@apply py-4}.device-panel .recovery-row:last-child{@apply border-b-0}.device-panel .storage-details{@apply mt-4}.device-panel .storage-details .metric{@apply max-w-md}.device-panel #recovery-upload-summary{@apply mb-4}.device-panel .track-info strong{@apply break-words}
 }
 @media(max-width:760px){.session-state{font-size:10px}.room-row{flex-wrap:wrap}.room-info{min-width:160px}.room-row>.track-actions{margin-left:auto}.take-group{padding:18px}.take-person .track-row{gap:10px}.studio-heading{gap:14px}.studio-actions{max-width:none}.device-status>summary{padding:14px;gap:8px}.device-panel{padding:16px}.device-panel>.section-head{align-items:center}.device-panel>.section-head>.track-actions .secondary{padding:9px}.device-status{bottom:10px}}
 @media(max-width:500px){.page-heading h1{font-size:28px}.topbar{height:64px}.studio-heading h1{font-size:25px}.room-row>.session-state{width:100%;order:2}.room-row>.track-actions{order:3;width:100%;justify-content:flex-start;margin-left:0}.room-info h3{font-size:14px}.room-info p{font-size:12px}.take-person .track-row{display:grid;grid-template-columns:40px minmax(0,1fr)}.take-person .track-info{min-width:0}.take-person .track-status{display:block;grid-column:2}.take-person .track-actions{grid-column:2;justify-content:flex-start;margin-left:0}.device-status>summary{flex-wrap:wrap}.device-status-label{min-width:0}.device-percent{margin-left:auto}.device-disclosure{font-size:10px}.device-panel>.section-head{flex-wrap:wrap}.device-panel .track-info{min-width:170px}.session-menu>div{max-width:80vw}.take-heading{align-items:flex-start}.take-heading .session-state{max-width:50%;text-align:right}}
@@ -89,7 +89,6 @@
 .session-state.recording{color:var(--destructive)}
 .room-info h3{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:760px){
-  body{padding-bottom:calc(88px + env(safe-area-inset-bottom))}
   main{padding:22px max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left))}
   .topbar{height:56px;padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right))}
   .brand{font-size:21px;gap:9px}.brand-icon{width:28px;height:28px}
@@ -177,3 +176,91 @@
 .connection-panel { margin-block: 1.5rem; }
 .bucket-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:1rem; margin-block:1rem; }
 .connection-panel details { margin-top:1rem; }
+.connection-imports { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1.5rem; }
+[data-slot=textarea] { width:100%; min-width:0; resize:vertical; border:1px solid var(--input); border-radius:var(--radius); background:var(--card); color:var(--foreground); padding:.75rem; font:12px/1.5 var(--font-mono); }
+[data-slot=textarea]:focus-visible { outline:2px solid var(--ring); outline-offset:4px; }
+@media(max-width:760px) { .connection-imports { grid-template-columns:minmax(0,1fr); gap:.5rem; } }
+
+/* Each stage has one primary task. Connection setup disappears after success;
+   status and recovery stay in normal flow so they never cover mobile actions. */
+body { padding-bottom:24px; }
+main { padding-top:32px; padding-bottom:24px; }
+.page-heading { display:flex; align-items:flex-start; justify-content:space-between; margin-bottom:24px; }
+.page-heading h1 { margin:8px 0; font-size:clamp(28px,4vw,42px); font-weight:500; letter-spacing:-.045em; line-height:1.1; }
+.page-heading .hint { max-width:52ch; }
+.connect-screen { max-width:960px; margin:0 auto; }
+.connection-panel { margin:24px 0 16px; }
+.connection-imports { align-items:start; gap:32px; }
+.connection-imports label { margin-top:0; }
+.connection-imports textarea { font-size:14px; line-height:1.5; }
+.connection-imports form>.primary { width:100%; min-height:46px; }
+.file-import { padding:20px; border:1px dashed var(--input); border-radius:var(--radius); }
+.file-import h2 { margin:0 0 8px; font-size:16px; }
+.file-import label { margin-top:20px; }
+.manual-connection { border-top:1px solid var(--border); padding-top:8px; }
+.manual-connection>summary,.connection-help>summary { min-height:44px; }
+.connection-footnote { margin:0 auto 24px; max-width:70ch; font-size:12px; line-height:1.8; color:var(--muted-foreground); }
+.new-session { max-width:760px; margin:0 0 40px; }
+.new-session h2 { margin:0; }
+.new-session label { margin-top:16px; }
+.session-index { margin:0; }
+.empty-state { padding:28px 0; }
+.empty-state h3 { font-size:16px; font-weight:500; }
+.context-note { padding:12px 16px; margin:16px 0; border:1px solid var(--border); border-radius:var(--radius); background:var(--card); }
+.workspace-nav { display:flex; align-items:center; gap:20px; min-width:0; }
+.connection-settings { position:relative; }
+.connection-settings>summary { display:flex; align-items:center; justify-content:center; gap:8px; min-height:44px; padding:8px 12px; border:1px solid var(--border); border-radius:var(--radius); background:var(--secondary); color:var(--primary); font-size:12px; list-style:none; }
+.connection-settings>summary::-webkit-details-marker { display:none; }
+.connection-dot { display:inline-block; width:6px; height:6px; border-radius:50%; background:var(--primary); }
+.connection-settings-panel { position:absolute; z-index:30; top:calc(100% + 8px); right:0; width:min(320px,calc(100vw - 32px)); padding:16px; background:var(--card); border:1px solid var(--border); border-radius:var(--radius); box-shadow:0 6px 20px #242b2612; }
+.connection-settings-panel strong { display:block; overflow-wrap:anywhere; font-size:13px; font-weight:500; }
+.brand:disabled { cursor:default; opacity:1; }
+.notice { position:static; transform:none; translate:none; width:calc(100% - 10vw); max-width:1296px; margin:20px auto 0; box-shadow:none; }
+.preflight-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; }
+.preflight-heading h2 { margin:0; }
+.preflight:not(.checked) { display:block; margin-top:16px; }
+.preflight-storage>summary { min-height:44px; }
+.readiness { font-size:11px; color:var(--muted-foreground); }
+.readiness.ready { color:var(--primary); }
+.capture-upload { border-top:1px solid var(--border); margin-top:16px; padding-top:12px; }
+.device-status { position:static; transform:none; translate:none; width:calc(100% - 10vw); max-width:1296px; margin:20px auto 40px; box-shadow:none; }
+.device-status>summary { min-height:56px; }
+.device-panel { max-height:none; overflow:visible; }
+.device-disclosure { margin-left:auto; }
+@media(max-width:760px) {
+  main { padding-top:24px; padding-bottom:8px; }
+  .topbar { padding:0 16px; height:64px; gap:12px; }
+  .brand { font-size:19px; white-space:nowrap; }
+  #nav-sessions { display:none; }
+  .workspace-nav { gap:10px; }
+  .workspace-nav>.text-button { font-size:11px; }
+  .connection-settings>summary { padding:8px; }
+  .page-heading { margin-bottom:20px; }
+  .page-heading h1 { font-size:30px; }
+  .connection-imports { gap:24px; }
+  .connection-imports textarea { font-size:16px; }
+  .connection-panel { margin-top:20px; }
+  .file-import { padding:16px; }
+  .file-import input { font-size:13px; }
+  .new-session { margin-bottom:32px; }
+  .new-session .input-row { flex-direction:column; }
+  .new-session input { font-size:16px; }
+  .new-session .primary { min-height:48px; }
+  .room-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; align-items:start; }
+  .room-row .track-actions { grid-column:1 / -1; justify-content:flex-start; gap:16px; }
+  .room-row .secondary { min-height:44px; }
+  .room-row .room-info h3 { white-space:normal; overflow:visible; overflow-wrap:anywhere; }
+  .studio-heading { gap:12px; }
+  .studio-actions { max-width:none; }
+  .preflight .gain-panel { margin-top:0; }
+  .preflight .gain-panel .tiny { display:none; }
+  .join-footer { flex-direction:column; align-items:stretch; gap:12px; }
+  .join-footer .primary { width:100%; }
+  .recorder-main .capture-upload { grid-column:1 / -1; padding-top:8px; font-size:11px; }
+  .notice { top:auto; margin-top:16px; padding:12px; }
+  .device-status { bottom:auto; width:calc(100% - 32px); margin:20px auto 24px; }
+  .device-status>summary { flex-wrap:wrap; }
+  #device-status-label { white-space:normal; overflow:visible; line-height:1.5; }
+  .device-panel { max-height:none; padding:16px; }
+  .connection-footnote { font-size:11px; }
+}

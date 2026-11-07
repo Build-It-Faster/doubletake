@@ -11,6 +11,7 @@ import { localRecordingBlob, saveLocalRecording } from './download';
 import { connectStudioCall, type StudioCall } from './call';
 import { takeAssets, assetState, type ServerRecording } from './takes';
 import { initialSnapshot, size, type Action, type Snapshot } from './studio-model';
+import { ZodError } from 'zod';
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const input = (id: string) => element<HTMLInputElement>(id).value;
@@ -30,12 +31,17 @@ export function createStudioEngine(emit: (snapshot: Snapshot) => void) {
   let room: StudioRoom | undefined, recordings: LocalRecording[] = [], call: StudioCall | undefined, stream: MediaStream | undefined;
   let pollTimer: ReturnType<typeof setTimeout> | undefined, noticeTimer: ReturnType<typeof setTimeout> | undefined;
   let callController: AbortController | undefined;
+  let focusFrame = 0;
   let polling = false, connecting = false, transitioning = false, refreshing = false, refreshAgain = false;
   let transitionDone = Promise.resolve(), finishTransition = () => {};
   let captureError = '', stoppedTake = 0, recordingStart = 0, lastResponse = 0;
   let freeBytes: number | undefined, persistent = false, wakeLock: WakeLockSentinel | undefined;
   const lifecycle = new AbortController(), timers: ReturnType<typeof setInterval>[] = [];
   const patch = (update: Partial<Snapshot>) => { if (!disposed) { state = { ...state, ...update }; emit(state); } };
+  const focusPage = (id: string) => {
+    cancelAnimationFrame(focusFrame);
+    focusFrame = requestAnimationFrame(() => { if (!disposed) { document.getElementById(id)?.focus({ preventScroll: true }); window.scrollTo(0, 0); } });
+  };
   const notice = (text: string, good = false) => {
     clearTimeout(noticeTimer); patch({ notice: text, goodNotice: good });
     if (good) noticeTimer = setTimeout(() => patch({ notice: '' }), 6000);
@@ -113,9 +119,18 @@ export function createStudioEngine(emit: (snapshot: Snapshot) => void) {
       try { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = undefined; }); } catch { /* Platform may decline. */ }
     }
   }
-  async function loadRooms() { patch({ sessions: (await api<{ id: string; name: string; take: number; recording: number }[]>('/rooms')).map(r => ({ id: r.id, name: r.name, take: r.take, recording: !!r.recording })) }); }
+  async function loadRooms() {
+    const workspace = bucketSession();
+    if (!workspace || workspace.guest) return;
+    if (state.sessionsState === 'idle') patch({ sessionsState: 'loading' });
+    try {
+      const list = await api<{ id: string; name: string; take: number; recording: number; closed: number; pending_recordings: number; complete_recordings: number }[]>('/rooms');
+      if (bucketSession() !== workspace || disposed) return;
+      patch({ sessionsState: 'ready', sessionError: '', sessions: list.map(r => ({ id: r.id, name: r.name, take: r.take, recording: !!r.recording, status: r.recording ? 'Recording' : r.pending_recordings ? 'Uploading' : r.complete_recordings ? 'Ready to review' : r.closed ? 'Closed' : 'Ready' })) });
+    } catch { if (bucketSession() === workspace) patch({ sessionsState: 'error', sessionError: 'Could not refresh your sessions. Your bucket is still connected. Check the connection and try again.' }); }
+  }
   function connectionState() {
-    const workspace = bucketSession(); patch({ connected: !!workspace, host: !!workspace && !workspace.guest, bucket: workspace?.connection.bucket || '' });
+    const workspace = bucketSession(); patch({ connected: !!workspace, host: !!workspace && !workspace.guest, bucket: workspace?.connection.bucket || '', prefix: workspace?.connection.prefix || '', resumeStudio: !!roomId });
   }
   async function home() { connectionState(); patch({ screen: 'home' }); if (state.host) await loadRooms(); }
   async function studio() {
@@ -123,7 +138,7 @@ export function createStudioEngine(emit: (snapshot: Snapshot) => void) {
     connectionState();
     const saved = await (await localDB).get('identities', roomId);
     reviewIdentity = saved?.workspace === bucketSession()?.id ? saved : undefined;
-    patch({ screen: 'studio', view: currentView(), roomName: reviewIdentity?.roomName || 'Session' });
+    patch({ screen: 'studio', view: currentView(), roomName: reviewIdentity?.roomName || 'Session', reviewMessage: '' });
     // Non-secret uncontrolled form field. Never restore a provider credential.
     if (reviewIdentity) element<HTMLInputElement>('display-name').value = reviewIdentity.name;
     await devices().catch(error => notice(message(error)));
@@ -138,10 +153,11 @@ export function createStudioEngine(emit: (snapshot: Snapshot) => void) {
       room = next; patch({ reviewMessage: '' }); syncRoom();
     } catch { if (target === roomId && !state.joined) { patch({ reviewMessage: 'Showing saved local recordings. Reconnect the studio’s bucket to load uploaded tracks.' }); syncAssets(); } }
   }
-  async function open(id: string) {
+  async function open(id: string, view: 'studio' | 'takes' = 'studio') {
     if (state.joined) throw new Error('Leave the studio before switching sessions.');
     roomId = id; identity = undefined; reviewIdentity = undefined; room = undefined;
-    history.pushState(null, '', studioURL(id)); await studio();
+    await preview.stop(); patch({ devicesReady: false, notice: '' });
+    history.pushState(null, '', studioURL(id, view)); await studio(); focusPage(view === 'takes' ? 'takes-heading' : 'studio-name');
   }
   function tile(id: string, name: string, self = false) {
     let node = document.getElementById(`tile-${id}`);
@@ -190,7 +206,7 @@ export function createStudioEngine(emit: (snapshot: Snapshot) => void) {
       failure(`${track.kind === 'audio' ? 'Microphone' : 'Camera'} disconnected. Rejoin to select a working device.`);
       stoppedTake = recorder.take; void recorder.stop(0, true).then(syncRoom).catch(error => notice(message(error)));
     }, { signal: lifecycle.signal });
-    patch({ joined: true, roomName: next.roomName, muted: false, cameraOff: false });
+    patch({ joined: true, roomName: next.roomName, muted: false, cameraOff: false, devicesReady: true, notice: '' });
     history.replaceState(null, '', studioURL(roomId, state.view));
     const video = document.createElement('video'); video.autoplay = true; video.playsInline = true; video.muted = true; video.srcObject = stream;
     tile(next.participantId, next.name, true).append(video); void video.play().catch(() => {});
@@ -232,8 +248,10 @@ export function createStudioEngine(emit: (snapshot: Snapshot) => void) {
     await transitionDone; await recorder.stop(0); await call?.disconnect(); call = undefined;
     await preview.stop(); stream = undefined; await wakeLock?.release(); wakeLock = undefined;
     if (i) try { await api(`${roomPath(i)}/leave`, { method: 'POST', identity: i, body: {} }); } catch { /* Local leave succeeds offline. */ }
-    element('videos').replaceChildren(); patch({ call: 'NOT CONNECTED', callLive: false, recording: false });
+    element('videos').replaceChildren(); patch({ call: 'NOT CONNECTED', callLive: false, recording: false, devicesReady: false });
     await refreshLocal(); await review();
+    if (room?.take) { patch({ view: 'takes' }); history.replaceState(null, '', studioURL(roomId!, 'takes')); focusPage('takes-heading'); }
+    else focusPage('studio-name');
   }
   async function previewRecording(id: string, source?: 'local' | 'bucket') {
     const asset = takeAssets(room?.recordings || [], recordings).find(r => r.id === id);
@@ -246,37 +264,62 @@ export function createStudioEngine(emit: (snapshot: Snapshot) => void) {
   function download(url: string, filename?: string) {
     const a = document.createElement('a'); a.href = url; a.rel = 'noreferrer'; if (filename) a.download = filename; a.click();
   }
+  async function connected(workspace: BucketWorkspace) {
+    setBucketSession(workspace);
+    element<HTMLFormElement>('bucket-form').reset(); element<HTMLTextAreaElement>('bucket-json').value = '';
+    (document.activeElement as HTMLElement | null)?.blur();
+    patch({ notice: '', sessions: [], sessionsState: 'idle', sessionError: '' });
+    if (roomId) await studio(); else await home();
+    focusPage(roomId ? state.view === 'takes' ? 'takes-heading' : 'studio-name' : 'sessions-heading'); void uploader.tick();
+  }
+  async function connectJSON(text: string, label: string) {
+    if (new TextEncoder().encode(text).byteLength > 32000) throw new Error(`${label} is too large.`);
+    let value: unknown;
+    try { value = JSON.parse(text); } catch { throw new Error(`${label} is not valid JSON.`); }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must contain an object.`);
+    const connection = value as Record<string, unknown>;
+    const workspace = await BucketWorkspace.connect({ ...connection, turnIssuer: connection.turnIssuer || undefined });
+    await connected(workspace);
+  }
   async function perform(action: Action, id = '') {
     if (!started || disposed || state.busy.includes(action)) return;
+    if (action === 'device') {
+      const open = id ? id === 'open' : !state.deviceOpen; patch({ deviceOpen: open });
+      if (!id && open) {
+        cancelAnimationFrame(focusFrame);
+        focusFrame = requestAnimationFrame(() => { if (!disposed) { const panel = document.getElementById('device-status'); panel?.querySelector('summary')?.focus({ preventScroll: true }); panel?.scrollIntoView({ block: 'start' }); } });
+      }
+      return;
+    }
+    if (['connect', 'file', 'paste', 'disconnect'].includes(action) && state.busy.some(item => ['connect', 'file', 'paste', 'disconnect'].includes(item))) return;
+    if (['join', 'preview', 'devices'].includes(action) && state.busy.some(item => ['join', 'preview', 'devices'].includes(item))) return;
     patch({ busy: [...state.busy, action] });
     try {
       switch (action) {
         case 'connect': {
           const workspace = await BucketWorkspace.connect({ accountId: input('bucket-account').trim(), bucket: input('bucket-name').trim(), prefix: input('bucket-prefix').trim(), accessKeyId: input('bucket-access').trim(), secretAccessKey: input('bucket-secret').trim(), sessionToken: input('bucket-token').trim() || undefined, turnIssuer: input('turn-issuer').trim() || input('turn-token').trim() ? { url: input('turn-issuer').trim(), token: input('turn-token').trim() } : undefined });
-          setBucketSession(workspace); element<HTMLFormElement>('bucket-form').reset(); if (roomId) await studio(); else await home(); void uploader.tick(); break;
+          await connected(workspace); break;
         }
         case 'file': {
           const field = element<HTMLInputElement>('bucket-file'), file = field.files?.[0]; if (!file) break;
           try {
             if (file.size > 32000) throw new Error('Connection file is too large.');
-            let value: unknown;
-            try { value = JSON.parse(await file.text()); } catch { throw new Error('Connection file is not valid JSON.'); }
-            if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Connection file must contain an object.');
-            const connection = value as Record<string, unknown>;
-            const workspace = await BucketWorkspace.connect({ ...connection, turnIssuer: connection.turnIssuer || undefined });
-            setBucketSession(workspace); element<HTMLFormElement>('bucket-form').reset(); if (roomId) await studio(); else await home(); void uploader.tick();
+            await connectJSON(await file.text(), 'Connection file');
           } finally { field.value = ''; } break;
         }
-        case 'disconnect': if (state.joined) throw new Error('Leave the studio before disconnecting.'); setBucketSession(); room = undefined; identity = undefined; reviewIdentity = undefined; await home(); break;
+        case 'paste': await connectJSON(element<HTMLTextAreaElement>('bucket-json').value, 'Connection JSON'); break;
+        case 'disconnect': if (state.joined) throw new Error('Leave the studio before disconnecting.'); await preview.stop(); setBucketSession(); room = undefined; identity = undefined; reviewIdentity = undefined; patch({ sessions: [], sessionsState: 'idle', devicesReady: false, canManage: false, notice: '' }); await home(); focusPage('connect-heading'); break;
         case 'create': { const result = await api('/rooms', { method: 'POST', body: { name: input('room-name') } }); await open(result.id); break; }
         case 'open': await open(id); break;
-        case 'home': if (state.joined) throw new Error('Leave the studio before switching sessions.'); roomId = undefined; room = undefined; identity = undefined; reviewIdentity = undefined; history.pushState(null, '', homeURL()); await home(); break;
+        case 'review-open': await open(id, 'takes'); break;
+        case 'refresh-sessions': await loadRooms(); break;
+        case 'home': if (state.joined) throw new Error('Leave the studio before switching sessions.'); if (bucketSession()?.guest && roomId) { patch({ screen: 'studio' }); focusPage('studio-name'); break; } await preview.stop(); roomId = undefined; room = undefined; identity = undefined; reviewIdentity = undefined; patch({ devicesReady: false, notice: '' }); history.pushState(null, '', homeURL()); await home(); focusPage(state.connected ? 'sessions-heading' : 'connect-heading'); break;
         case 'studio': case 'takes': patch({ view: action }); history.pushState(null, '', studioURL(roomId!, action)); if (action === 'takes') await review(); break;
-        case 'preview': await preview.acquire(input('camera'), input('microphone')); await devices(); await navigator.storage.persist?.(); await storage(); break;
-        case 'devices': if (preview.stream && !state.joined) await preview.acquire(input('camera'), input('microphone')); break;
+        case 'preview': await preview.acquire(input('camera'), input('microphone')); patch({ devicesReady: true }); await devices(); await navigator.storage.persist?.(); await storage(); break;
+        case 'devices': if (preview.stream && !state.joined) { patch({ devicesReady: false }); await preview.acquire(input('camera'), input('microphone')); patch({ devicesReady: true }); } break;
         case 'join': await join(); break;
-        case 'invite': { const result = await api(`${roomPath(auth())}/invite`, { method: 'POST', identity: auth(), body: {} }); await navigator.clipboard.writeText(new URL(studioURL(roomId!, 'studio', `bucket=${encodeURIComponent(result.bucketInvite)}`), location.href).href); notice(`Guest invite copied. ${result.relayWarning || 'Expires in 24 hours; grants only this guest’s upload path.'}`, true); break; }
-        case 'closed': await api(`${roomPath(auth())}/closed`, { method: 'POST', identity: auth(), body: { closed: !room?.closed } }); await poll(); break;
+        case 'invite': { const result = await api(`${base()}/invite`, { method: 'POST', identity: sessionIdentity(), body: {} }); await navigator.clipboard.writeText(new URL(studioURL(roomId!, 'studio', `bucket=${encodeURIComponent(result.bucketInvite)}`), location.href).href); notice(`Guest invite copied. ${result.relayWarning || 'Send it privately. Access expires in 24 hours.'}`, true); break; }
+        case 'closed': await api(`${base()}/closed`, { method: 'POST', identity: sessionIdentity(), body: { closed: !room?.closed } }); if (state.joined) await poll(); else await review(); break;
         case 'record': await api(`${roomPath(auth())}/control`, { method: 'POST', identity: auth(), body: { action: room?.recording ? 'stop' : 'start' } }); await poll(); break;
         case 'stop': stoppedTake = recorder.take; await recorder.stop(0); syncRoom(); break;
         case 'mute': case 'camera': {
@@ -297,19 +340,32 @@ export function createStudioEngine(emit: (snapshot: Snapshot) => void) {
         case 'download': { const result = await api(`${base()}/recordings/${id}/download`, { method: 'POST', identity: sessionIdentity(), body: {} }); download(result.url); break; }
         case 'forget': { const rec = await (await localDB).get('recordings', id); if (rec?.synced && confirm('Remove this browser copy? Check your cloud download first.')) { await forgetRecording(id); await refreshLocal(); } break; }
       }
-    } catch (error) { if (!(error instanceof DOMException && error.name === 'AbortError')) notice(message(error)); }
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        if (['preview', 'devices', 'join'].includes(action)) patch({ devicesReady: false });
+        const labels: Record<string, string> = { accountId: 'Cloudflare account ID', bucket: 'R2 bucket name', prefix: 'studio folder', accessKeyId: 'R2 access key ID', secretAccessKey: 'R2 secret access key', sessionToken: 'session token', turnIssuer: 'TURN relay details' };
+        notice(error instanceof ZodError ? `Check your ${labels[String(error.issues[0]?.path[0])] || 'connection details'}. Use the complete connection JSON exported by OpenTofu, or check the manual fields.` : message(error));
+        if (!state.joined) focusPage('notice');
+      }
+    }
     finally { patch({ busy: state.busy.filter(item => item !== action) }); }
   }
   function listen(target: EventTarget, name: string, fn: EventListener) { target.addEventListener(name, fn, { signal: lifecycle.signal }); }
   async function boot() {
     if (disposed) return;
     started = true;
-    if (restoreBucketInvite(location.hash)) history.replaceState(null, '', studioURL(roomId!, currentView()));
+    try {
+      if (restoreBucketInvite(location.hash)) history.replaceState(null, '', studioURL(roomId!, currentView()));
+    } catch {
+      // An invalid/expired invite must not prevent local recovery from loading.
+      history.replaceState(null, '', studioURL(roomId!, currentView()));
+      notice('This guest invitation is invalid or expired. Ask the host for a new link. Your saved recordings are still available on this device.');
+    }
     if ('serviceWorker' in navigator) void navigator.serviceWorker.register(assetURL('sw.js')).catch(() => {});
     await storage().catch(() => {}); await recoverInterrupted(new Set());
     if (disposed) return;
     uploader.start(); await refreshLocal();
-    if (roomId && bucketSession()) await studio(); else { await home(); if (roomId) notice('Connect your bucket to open this studio. Local recordings remain on this device.'); }
+    if (roomId && bucketSession()) await studio(); else await home();
     listen(window, 'online', () => { void uploader.tick(); if (state.joined) void poll(); else void review(); });
     listen(window, 'beforeunload', event => { if (recorder.active || state.pending > 0) { event.preventDefault(); (event as BeforeUnloadEvent).returnValue = ''; } });
     listen(window, 'popstate', () => {
@@ -329,6 +385,11 @@ export function createStudioEngine(emit: (snapshot: Snapshot) => void) {
     });
     listen(document, 'visibilitychange', () => { void wake(); if (state.joined && document.visibilityState === 'hidden') notice('Keep this tab visible when possible. Device sleep can interrupt capture.'); });
     listen(document, 'click', () => { document.querySelectorAll('audio').forEach(a => { void a.play().catch(() => {}); }); });
+    // Native disclosures keep their own transient open/focus state. Dismiss
+    // menu-like disclosures after an action, outside click, or Escape.
+    const menus = () => document.querySelectorAll<HTMLDetailsElement>('.session-menu[open],.asset-options[open],.connection-settings[open]');
+    listen(document, 'click', event => { menus().forEach(menu => { if (!menu.contains(event.target as Node) || (event.target instanceof Element && event.target.closest('button'))) menu.open = false; }); });
+    listen(document, 'keydown', event => { if ((event as KeyboardEvent).key === 'Escape') menus().forEach(menu => { const focused = menu.contains(document.activeElement); menu.open = false; if (focused) menu.querySelector('summary')?.focus(); }); });
     if (navigator.mediaDevices) listen(navigator.mediaDevices, 'devicechange', () => { void devices().catch(() => {}); });
     timers.push(setInterval(() => {
       if (recorder.active) {
@@ -351,7 +412,7 @@ export function createStudioEngine(emit: (snapshot: Snapshot) => void) {
     }).catch(error => { if (!disposed) notice(message(error)); });
   }
   async function dispose() {
-    disposed = true; lifecycle.abort(); callController?.abort(); clearTimeout(pollTimer); clearTimeout(noticeTimer); timers.forEach(clearInterval);
+    disposed = true; lifecycle.abort(); callController?.abort(); cancelAnimationFrame(focusFrame); clearTimeout(pollTimer); clearTimeout(noticeTimer); timers.forEach(clearInterval);
     uploader.stop();
     try { await transitionDone; await recorder.stop(0, true); await call?.disconnect(); await preview.dispose(); await wakeLock?.release(); }
     finally { playback.dispose(); setBucketSession(); releaseLock?.(); }
