@@ -25,3 +25,12 @@ infra/clerk-settings/.terraform/
 infra/clerk-settings/*.tfstate*
 infra/clerk-settings/*.tfvars
 infra/clerk-settings/*.tfplan
+
+.turn-build/
+infra/bring-your-own/.terraform/
+infra/bring-your-own/*.tfstate*
+infra/bring-your-own/*.tfvars
+!infra/bring-your-own/example.tfvars
+infra/bring-your-own/*.tfplan
+
+connection.private.json

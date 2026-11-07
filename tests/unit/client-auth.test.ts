@@ -1,19 +1,14 @@
 import { test, expect, mock } from 'bun:test';
-import { api, setHostToken } from '../../src/client/api';
+import { api } from '../../src/client/api';
+import { setBucketSession } from '../../src/client/bucket/session';
 
-test('a hung Clerk refresh cannot prevent participant recovery requests reaching the server', async () => {
+test('a disconnected static client never sends participant or provider credentials to a hosted API', async () => {
   const original = globalThis.fetch;
-  const received: RequestInit[] = [];
-  globalThis.fetch = Object.assign(mock(async (_url: string | URL | Request, options?: RequestInit) => {
-    received.push(options!);
-    return Response.json({ ok: true });
-  }), { preconnect: original.preconnect });
-  setHostToken(() => new Promise(() => {}));
+  const fetcher = mock(async () => Response.json({ ok: true }));
+  globalThis.fetch = Object.assign(fetcher, { preconnect: original.preconnect });
+  setBucketSession();
   try {
-    const result = await api('/rooms/room/heartbeat', { method: 'POST', body: { ready: true }, identity: { room: 'room', participantId: 'participant', token: 'capture-capability', name: 'Guest', roomName: 'Studio', isHost: false } });
-    expect(result.ok).toBe(true);
-    const headers = new Headers(received[0].headers);
-    expect(headers.get('X-Participant-Token')).toBe('capture-capability');
-    expect(headers.get('Authorization')).toBeNull();
-  } finally { globalThis.fetch = original; setHostToken(() => Promise.resolve(null)); }
+    await expect(api('/rooms/room/heartbeat', { method: 'POST', body: { ready: true }, identity: { room: 'room', participantId: 'participant', token: 'old-capability', name: 'Guest', roomName: 'Studio', isHost: false } })).rejects.toThrow('Connect your bucket');
+    expect(fetcher).not.toHaveBeenCalled();
+  } finally { globalThis.fetch = original; }
 });

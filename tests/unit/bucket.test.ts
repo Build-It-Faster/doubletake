@@ -68,3 +68,35 @@ test('guest delegation grants only explicit paths/actions and does not embed the
   expect(payload.scope).toBeUndefined();
   expect(JSON.stringify(keys)).not.toContain(connection.secretAccessKey);
 });
+test('a failed optional TURN issuer does not block scoped bucket invitations or expose its token', async () => {
+  const issuer = { url: 'https://issuer.example/ice', token: 'i'.repeat(64) };
+  const workspace = await BucketWorkspace.connect({ ...connection, turnIssuer: issuer });
+  const room = await workspace.request('/rooms', { method: 'POST', body: { name: 'Issuer unavailable' } });
+  const stub = spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Issuer unavailable'));
+  try {
+    const invite = await workspace.request(`/rooms/${room.id}/invite`, { method: 'POST', body: {} });
+    expect(invite.relayWarning).toContain('TURN relay is unavailable');
+    const contents = atob(invite.bucketInvite);
+    expect(JSON.parse(contents).room).toBe(room.id);
+    expect(contents).not.toContain(issuer.token);
+    expect(contents).not.toContain(connection.secretAccessKey);
+  } finally { stub.mockRestore(); }
+});
+test('only expiring ICE credentials are published for guests, never the issuer capability', async () => {
+  const issuer = { url: 'https://issuer.example/ice', token: 'i'.repeat(64) };
+  const workspace = await BucketWorkspace.connect({ ...connection, turnIssuer: issuer });
+  const room = await workspace.request('/rooms', { method: 'POST', body: { name: 'TURN studio' } });
+  const originalFetch = globalThis.fetch;
+  const fetcher: typeof fetch = Object.assign(async (_url: Parameters<typeof fetch>[0], options?: Parameters<typeof fetch>[1]) => {
+    expect(new Headers(options?.headers).get('Authorization')).toBe('Bearer ' + issuer.token);
+    return Response.json({ iceServers: [{ urls: 'turns:turn.cloudflare.com:443', username: 'short-lived', credential: 'expiring-password' }], expires: Date.now() + 3600000, privateField: 'do-not-publish' });
+  }, { preconnect: originalFetch.preconnect });
+  const stub = spyOn(globalThis, 'fetch').mockImplementation(fetcher);
+  try {
+    const invite = await workspace.request(`/rooms/${room.id}/invite`, { method: 'POST', body: {} });
+    const published = JSON.stringify(records.get(`${workspace.roomRoot(room.id)}public/ice.json`)?.value);
+    expect(published).toContain('expiring-password');
+    expect(published).not.toContain(issuer.token); expect(published).not.toContain('do-not-publish');
+    expect(atob(invite.bucketInvite)).not.toContain(issuer.token);
+  } finally { stub.mockRestore(); }
+});

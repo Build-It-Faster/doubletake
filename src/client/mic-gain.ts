@@ -1,3 +1,4 @@
+import { assetURL } from './navigation';
 // Level analysis and guidance adapted from https://github.com/bioshazard/mic-gain
 // at ba95dbce240d213fd171b39482b8ab28160feb37. Shares the selected capture stream.
 export const dbfs = (amplitude: number) => amplitude > 0 ? Math.max(-60, 20 * Math.log10(amplitude)) : -60;
@@ -27,7 +28,7 @@ export class MicGainMeter {
   }
   async attach(context: AudioContext, stream: MediaStream) {
     this.disconnect();
-    await context.audioWorklet.addModule('/mic-meter-worklet.js');
+    await context.audioWorklet.addModule(assetURL('mic-meter-worklet.js'));
     this.source = context.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
     this.node = new AudioWorkletNode(context, 'peak-meter');
     this.sink = context.createGain(); this.sink.gain.value = 0;

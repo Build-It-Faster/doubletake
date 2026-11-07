@@ -1,3 +1,4 @@
+import { assetURL } from './navigation';
 import { localDB, saveChunk, updateRecording, type Identity, type LocalRecording } from './local';
 export class LocalRecorder {
   private media?: MediaRecorder;
@@ -24,7 +25,7 @@ export class LocalRecorder {
     const mime = candidates.find(m => MediaRecorder.isTypeSupported(m));
     if (!mime) throw new Error('No supported recording codec. Try current desktop Chrome or Edge.');
     this.audio = new AudioContext({ sampleRate: 48000 });
-    await this.audio.audioWorklet.addModule('/pcm-worklet.js');
+    await this.audio.audioWorklet.addModule(assetURL('pcm-worklet.js'));
     await this.audio.resume();
     const started = performance.timeOrigin + performance.now() + offset;
     const av: LocalRecording = { id: crypto.randomUUID(), room: identity.room, identity, take, kind: 'av', mime: mime.split(';')[0], started, stopped: null, expected: 0, interrupted: false, synced: false, bytes: 0, uploadedBytes: 0, clockOffset: offset, lastWritten: started };

@@ -3,12 +3,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "bun run build && bun --watch src/server/index.ts",
-    "start": "bun src/server/index.ts",
+    "dev": "bun run build && bun scripts/serve-static.ts",
+    "start": "bun scripts/serve-static.ts",
     "build": "bun scripts/build.ts",
     "check": "tsc --noEmit",
     "test": "bun test tests/unit",
-    "test:e2e": "bun run build && bunx playwright test",
+    "test:e2e": "bun run test:static",
     "storage:check": "bun scripts/storage-check.ts",
     "storage:cors": "bun scripts/storage-cors.ts",
     "doctor": "bun scripts/doctor.ts",
@@ -19,19 +19,18 @@
     "dev:worker": "bun run build && wrangler dev --port 8787",
     "types:worker": "wrangler types src/worker/env.d.ts --strict-vars=false --include-runtime=false",
     "test:worker": "bun run build:worker && node --experimental-strip-types tests/fixtures/worker-contract.ts",
-    "test:worker:browser": "bun run build:worker && RUN_BROWSER_CONTRACT=1 node --experimental-strip-types tests/fixtures/worker-contract.ts"
+    "test:worker:browser": "bun run test:static",
+    "build:turn": "bun build src/turn-issuer/index.ts --outdir .turn-build --target browser --minify",
+    "test:static": "bun run build && node --experimental-strip-types tests/fixtures/static-contract.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "latest",
     "@aws-sdk/s3-request-presigner": "latest",
     "@clerk/backend": "^3.26.6",
-    "@clerk/clerk-js": "^6.42.2",
-    "@cloudflare/realtimekit": "^2.0.4",
     "aws4fetch": "^1.0.20",
     "hono": "latest",
     "idb": "latest",
     "jose": "^6.2.14",
-    "livekit-client": "latest",
     "livekit-server-sdk": "latest",
     "zod": "latest"
   },

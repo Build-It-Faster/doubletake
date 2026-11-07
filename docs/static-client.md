@@ -1,0 +1,28 @@
+# Static BYO client
+
+Doubletake uses a static client and storage you provision. The legacy managed Worker is documented for data recovery.
+
+## Architecture
+
+- Any HTTPS static host serves the built HTML/CSS/JavaScript and AudioWorklets. GitHub Pages works at a repository subpath; navigation uses `?studio=<uuid>&view=takes`, and invitations add a private URL fragment. No custom SPA rewrite or 404 fallback is needed.
+- Users connect a private R2 bucket with bucket-scoped S3 credentials. Keys and derived signing material live only in the page's memory. Reload requires reconnecting. An optional session token supports temporary R2 credentials.
+- IndexedDB holds recordings, upload progress, participant identifiers, and non-secret workspace locators. Provider credentials, TURN issuer tokens and ICE credentials are never persisted there or in browser storage. Legacy local hosted recordings can still be saved/exported locally, but the static client does not call the old application API to resume their upload.
+- The bucket owns studio state, conditional control writes, participant manifests, capture chunks, and disposable signaling mailboxes. Browser-side signing permits direct reads/writes. Guest invitations use separate scoped, expiring R2 credentials for public studio reads and that guest's own writes.
+- WebRTC carries the live call. Cloudflare public STUN is the default. For restrictive networks, users can deploy the optional OpenTofu TURN issuer in their own account. This Worker only vends credentials; it holds no studio state or bucket keys. Guests receive only expiring ICE credentials through the bucket, not the issuer token or long-lived TURN secret.
+- There is no Clerk login, hosted credential vault, managed storage, application API, Durable Object dependency, or server relay fallback in the browser build. Historical managed backend code remains for data recovery and is not part of the static client.
+
+## Build and host
+
+`bun run build` writes only public static files into `dist/`. Publish that directory, including `.nojekyll`, to GitHub Pages or another HTTPS static host. No build secrets are needed. `bun run dev` serves the same static files on localhost with no application API.
+
+The Pages workflow is **manual only**. Its `publish` input defaults to false. Select GitHub Actions as the Pages source in your repository settings, then explicitly run the workflow with publishing enabled when ready.
+
+Keep the hosting origin stable: browser media is tied to its origin. Changing the hosting origin does not move existing IndexedDB recordings. Export unfinished originals from the original browser/origin before moving. Separate GitHub Pages projects under the same account share a browser origin; a custom domain provides stronger storage/origin separation.
+
+## Trust and limits
+
+The app host supplies code that can access credentials entered in the page. Static hosting removes the application server's access to keys, not the need to trust the served JavaScript. No remote SDK/CDN scripts are loaded by the client; a self-hosted or forked build is supported.
+
+Bucket CORS must allow the actual static-host origin. The browser uses bucket-scoped R2 credentials, never a Cloudflare account-wide management token. Infrastructure bootstrap credentials stay in the user's local OpenTofu process/state. See [the provisioning starter](../infra/bring-your-own/README.md).
+
+Calls can fail independently of local capture and uploads. Device clocks determine approximate capture alignment. R2 invitation grants expire after 24 hours and cannot be individually revoked by closing a studio; revoke their parent key for provider-level cut-off. Direct cloud playback assembles verified chunks into a Blob; local streaming file export remains available for large captures. Audience broadcast/VOD remains outside this feature.

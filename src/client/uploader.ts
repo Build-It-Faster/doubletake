@@ -7,10 +7,9 @@ export class Uploader {
   private backoff = 2000;
   paused = localStorage.getItem('doubletake-upload-paused') === 'true';
   setPaused(paused: boolean) { this.paused = paused; localStorage.setItem('doubletake-upload-paused', String(paused)); this.changed(paused ? 'Uploads paused. Local capture continues; resume before leaving.' : undefined); if (!paused) void this.tick(); }
-  private useProxy = false;
   lastError = '';
   constructor(private changed: (message?: string) => void) {}
-  get transport() { return this.useProxy ? 'Server relay' : 'Direct to bucket'; }
+  get transport() { return 'Direct to bucket'; }
   start() { this.stopped = false; void this.tick(); }
   stop() { this.stopped = true; clearTimeout(this.timer); }
   async tick() {
@@ -54,23 +53,9 @@ export class Uploader {
       const checksum = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
       const signed = await api(`${base}/${rec.id}/chunks`, { ...opts, body: { seq: chunk.seq, size: chunk.blob.size, checksum } });
       if (!signed.uploaded) {
-        if (signed.relay) this.useProxy = true;
-        if (!signed.alreadyPresent && (!this.useProxy || rec.identity.workspace)) {
-          try {
-            const response = await fetch(signed.url, { method: 'PUT', headers: signed.headers, body: chunk.blob, signal: AbortSignal.timeout(120000) });
-            if (!response.ok && !(rec.identity.workspace && response.status === 412)) throw new Error(`Bucket upload failed (${response.status}). Check storage credentials.`);
-          } catch (error) {
-            if (rec.identity.workspace || !(error instanceof TypeError) || !navigator.onLine) throw error;
-            this.useProxy = true;
-            this.changed('Direct upload unavailable (CORS/network). Using the authenticated server relay.');
-          }
-        }
-        if (this.useProxy && !rec.identity.workspace) {
-          const response = await fetch(`/api${base}/${rec.id}/chunks/${chunk.seq}/proxy`, {
-            method: 'POST', headers: { Authorization: `Bearer ${rec.identity.token}`, 'X-Participant-Id': rec.identity.participantId, 'Content-Type': 'application/octet-stream' },
-            body: chunk.blob, signal: AbortSignal.timeout(120000),
-          });
-          if (!response.ok) throw new Error(`Upload relay failed (${response.status}).`);
+        if (!signed.alreadyPresent) {
+          const response = await fetch(signed.url, { method: 'PUT', headers: signed.headers, body: chunk.blob, signal: AbortSignal.timeout(120000) });
+          if (!response.ok && response.status !== 412) throw new Error(`Bucket upload failed (${response.status}). Check credentials and CORS.`);
         }
         await api(`${base}/${rec.id}/chunks/${chunk.seq}/confirm`, { ...opts, body: {} });
       }

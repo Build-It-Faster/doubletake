@@ -1,3 +1,5 @@
+> Historical managed deployment root. For the current static BYO client, use [bring-your-own/README.md](bring-your-own/README.md). Do not apply this root to provision a personal bucket/issuer.
+
 The managed site is opt-in. Set the `site_enabled` variable to serve the app on the configured custom domain. The workers.dev route and preview URLs are disabled.
 
 # Serverless deployment

@@ -8,9 +8,9 @@ type Peer = { id: string; name: string; connection: string };
 type Link = { peer: Peer; pc: RTCPeerConnection; candidates: RTCIceCandidateInit[]; queue: Promise<void>; retry?: ReturnType<typeof setTimeout> };
 export async function connectP2P(iceServers: RTCIceServer[], stream: MediaStream, events: CallEvents, identity: Identity): Promise<StudioCall> {
   const links = new Map<string, Link>();
-  let socket: WebSocket | SignalSocket | undefined, stopped = false, connected = false;
-  let retry: ReturnType<typeof setTimeout> | undefined, ping: ReturnType<typeof setInterval> | undefined, backoff = 1000;
-  const send = (peer: Peer, data: unknown) => { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ to: peer.id, connection: peer.connection, data })); };
+  let socket: SignalSocket | undefined, stopped = false, connected = false;
+  let retry: ReturnType<typeof setTimeout> | undefined, ping: ReturnType<typeof setInterval> | undefined, relayRefresh: ReturnType<typeof setInterval> | undefined, backoff = 1000;
+  const send = (peer: Peer, data: unknown) => { if (socket?.readyState === 1) socket.send(JSON.stringify({ to: peer.id, connection: peer.connection, data })); };
   const remove = (id: string) => { const link = links.get(id); if (!link) return; clearTimeout(link.retry); link.pc.close(); links.delete(id); events.removed(id); };
   const offer = async (link: Link, restart = false) => {
     await link.pc.setLocalDescription(await link.pc.createOffer({ iceRestart: restart }));
@@ -46,7 +46,7 @@ export async function connectP2P(iceServers: RTCIceServer[], stream: MediaStream
     if (identity.participantId < peer.id) link.queue = offer(link).catch(() => events.status('CALL CONNECTION FAILED'));
   };
   const disconnect = async () => {
-    stopped = true; clearTimeout(retry); clearInterval(ping); socket?.close();
+    stopped = true; clearTimeout(retry); clearInterval(ping); clearInterval(relayRefresh); socket?.close();
     for (const id of [...links.keys()]) remove(id);
     stream.getTracks().forEach(track => track.stop());
   };
@@ -60,11 +60,10 @@ export async function connectP2P(iceServers: RTCIceServer[], stream: MediaStream
         const credentials = await api<{ iceServers: RTCIceServer[] }>(`${roomPath(identity)}/call`, { method: 'POST', identity, body: {} });
         iceServers = credentials.iceServers;
       }
-      const workspace = identity.workspace ? bucketSession() : undefined;
-      const ticket = workspace ? undefined : (await api<{ ticket: string }>(`${roomPath(identity)}/signals/ticket`, { method: 'POST', identity, body: {} })).ticket;
+      const workspace = bucketSession();
+      if (!workspace || workspace.id !== identity.workspace) throw new Error('Reconnect the studio’s bucket.');
       if (stopped) return;
-      const url = new URL(`/api${roomPath(identity)}/signals`, location.href); url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws: WebSocket | SignalSocket = workspace ? bucketSignals(workspace, identity) : new WebSocket(url, ['doubletake', `ticket.${ticket}`]); socket = ws;
+      const ws = bucketSignals(workspace, identity); socket = ws;
       ws.onmessage = (event: { data: string }) => {
         if (event.data === 'pong' || stopped || socket !== ws) return;
         let message: any; try { message = JSON.parse(event.data); } catch { return; }
@@ -72,7 +71,7 @@ export async function connectP2P(iceServers: RTCIceServer[], stream: MediaStream
           for (const id of [...links.keys()]) remove(id);
           for (const peer of message.peers as Peer[]) add(peer);
           connected = true; backoff = 1000; clearTimeout(timeout); ready(); events.status('P2P CALL READY', true);
-          clearInterval(ping); ping = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send('ping'); }, 25000);
+          clearInterval(ping); ping = setInterval(() => { if (ws.readyState === 1) ws.send('ping'); }, 25000);
         } else if (message.type === 'joined') add(message.peer);
         else if (message.type === 'left') { if (links.get(message.id)?.peer.connection === message.connection) remove(message.id); }
         else if (message.type === 'signal') {
@@ -108,5 +107,16 @@ export async function connectP2P(iceServers: RTCIceServer[], stream: MediaStream
   }
   void open();
   await firstConnection;
+  let iceVersion = JSON.stringify(iceServers);
+  relayRefresh = setInterval(() => {
+    void api<{ iceServers: RTCIceServer[] }>(`${roomPath(identity)}/call`, { method: 'POST', identity, body: {} }).then(credentials => {
+      const next = JSON.stringify(credentials.iceServers); if (stopped || next === iceVersion) return;
+      iceVersion = next; iceServers = credentials.iceServers;
+      for (const link of links.values()) {
+        link.pc.setConfiguration({ ...link.pc.getConfiguration(), iceServers });
+        if (identity.participantId < link.peer.id) link.queue = link.queue.then(() => offer(link, true)).catch(() => events.status('CALL CONNECTION FAILED'));
+      }
+    }).catch(() => {});
+  }, 60000);
   return { disconnect, mute: (kind, muted) => stream.getTracks().filter(track => track.kind === kind).forEach(track => { track.enabled = !muted; }) };
 }

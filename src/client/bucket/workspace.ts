@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { iceServersInput } from '../../shared/bucket-connection';
 import { BucketObjects, connectionInput, delegate, digest, inviteInput, workspaceId, type BucketConnection, type BucketInvite } from './connection';
 import type { Identity } from '../local';
 import type { RoomRow, ParticipantRow, RecordingRow, ChunkRow, Presence } from '../../server/state';
@@ -82,6 +83,22 @@ export class BucketWorkspace {
     const uploaded = rec.chunks.filter(c => c.uploaded), complete = rec.expected !== null && rec.chunks.length === rec.expected && rec.chunks.every((c, i) => c.seq === i && c.uploaded);
     return { ...rec, status: rec.expected === 0 ? 'empty' : complete ? 'complete' : rec.expected === null ? 'recording' : 'uploading', uploaded: uploaded.length, bytes: uploaded.reduce((n, c) => n + c.size, 0) };
   }
+  private async iceServers(room: string) {
+    const fallback = [{ urls: 'stun:stun.cloudflare.com:3478' }];
+    const key = `${this.roomRoot(room)}public/ice.json`;
+    const existing = await this.read.get(key);
+    const schema = z.object({ iceServers: iceServersInput, expires: z.number().finite() });
+    const cached = schema.safeParse(existing?.value);
+    if (cached.success && cached.data.expires > Date.now() + 300000) return cached.data.iceServers;
+    const issuer = !this.guest && (this.connection as BucketConnection).turnIssuer;
+    if (!issuer) return cached.success && cached.data.expires > Date.now() ? cached.data.iceServers : fallback;
+    const response = await fetch(issuer.url, { method: 'POST', headers: { Authorization: `Bearer ${issuer.token}`, 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(15000), credentials: 'omit', cache: 'no-store', redirect: 'error' });
+    if (!response.ok) throw new Error('TURN issuer rejected the request. Check its URL, access token, and allowed origins.');
+    const result = schema.parse(await response.json());
+    if (result.expires <= Date.now() || result.expires > Date.now() + 86400000) throw new Error('Invalid TURN expiration.');
+    await this.write.put(key, result, existing?.etag || null);
+    return result.iceServers;
+  }
   private async owned(room: string, identity: Identity | undefined, recording: string) {
     if (!identity || identity.workspace !== this.id || identity.room !== room) throw new Error('Enter this bucket studio first.');
     this.assertSession(room, identity.participantId);
@@ -90,8 +107,6 @@ export class BucketWorkspace {
   }
   async request(path: string, options: { method?: string; body?: unknown; identity?: Identity } = {}): Promise<any> {
     const body = options.body as any || {}, method = options.method || 'GET', identity = options.identity;
-    if (path === '/config') return { authenticated: !this.guest, authProvider: 'bucket', clerkConfigured: false, remuxAvailable: false, callProvider: 'bucket', callConfigured: true };
-    if (path === '/time') return { now: Date.now() };
     if (path === '/rooms') {
       this.host();
       if (method === 'POST') {
@@ -119,12 +134,14 @@ export class BucketWorkspace {
       this.host();
       const studio = (await this.required<RoomRow>(this.control(room))).value;
       if (studio.closed) throw new Error('Reopen the studio before inviting guests.');
+      let relayWarning: string | undefined;
+      try { await this.iceServers(room); } catch { relayWarning = 'TURN relay is unavailable. Guests can still join and record locally.'; }
       const connection = this.connection as BucketConnection, participant = crypto.randomUUID(), expires = Date.now() + 86400000;
       const root = this.roomRoot(room);
       const read = await delegate(connection, [root + 'public/'], ['GetObject', 'HeadObject', 'ListObjectsV2'], expires);
       const write = await delegate(connection, [root + `public/participants/${participant}/`, root + `sources/${participant}/`], ['GetObject', 'HeadObject', 'PutObject', 'ListObjectsV2'], expires);
       const invite: BucketInvite = { version: 1, accountId: connection.accountId, bucket: connection.bucket, prefix: connection.prefix, room, participant, expires, read, write };
-      return { bucketInvite: btoa(JSON.stringify(invite)) };
+      return { bucketInvite: btoa(JSON.stringify(invite)), relayWarning };
     }
     const control = await this.required<RoomRow>(this.control(room));
     if (action === 'join') {
@@ -161,7 +178,7 @@ export class BucketWorkspace {
       await this.write.put(key, { ...previous.value, heartbeat: action === 'leave' ? 0 : Date.now(), ready: +!!body.ready, recording_take: body.recordingTake ?? null, detail: JSON.stringify(body.detail || {}) }, previous.etag);
       return { ok: true, now: Date.now() };
     }
-    if (action === 'call') return { provider: 'bucket', iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }] };
+    if (action === 'call') { if (control.value.closed) throw new Error('Studio is closed.'); return { provider: 'bucket', iceServers: await this.iceServers(room) }; }
     if (action === 'recordings') {
       uuid(body.id);
       if (!['av', 'pcm'].includes(body.kind) || !['video/webm', 'video/mp4', 'audio/webm', 'audio/mp4', 'audio/pcm'].includes(body.mime) || (body.kind === 'pcm') !== (body.mime === 'audio/pcm') || !Number.isInteger(body.take) || body.take < 1 || body.take > control.value.take || !Number.isFinite(body.started) || body.kind === 'pcm' && (!Number.isInteger(body.sampleRate) || body.sampleRate < 8000 || body.sampleRate > 192000)) throw new Error('Invalid recording metadata.');

@@ -2,12 +2,11 @@
 
 A workspace is an R2 account, bucket, and prefix. Its objects are the durable authority. Provider credentials establish access; an application account is optional.
 
-## Entry points
+## Entry point
 
-- **Connect R2:** supply bucket-scoped S3 credentials. They stay in page memory, including derived signing keys. Reload/reopening requires reconnecting. No provider credentials are written to IndexedDB, localStorage, sessionStorage, cookies, or the application server.
-- **Clerk:** use Doubletake's hosted storage, or explicitly save an encrypted connection to your own bucket. Both are free today. Managed credential/session convenience may become paid; no payment, subscription, or billing enforcement is enabled now.
+Connect your own R2 bucket or load an OpenTofu-exported connection JSON. Keys remain in page memory. Reload requires reconnecting. The public client has no Clerk login, managed vault, or hosted-storage path; the old disabled deployment remains only for data recovery.
 
-Clerk authenticates access to saved connections and hosted storage. It does not grant access to a user's external bucket: R2 validates that connection's credentials. Saved connections load into memory only after authenticated retrieval. Saved credentials use AES-GCM with random IVs and owner/connection AAD, backed by a separate OpenTofu-generated server key. This is encryption at rest, not end-to-end encryption: the service can decrypt saved connections. Removing a saved connection deletes the server copy; it does not revoke the provider key or remove a copy already loaded on another device.
+The optional TURN issuer URL and access token are also memory-only. They are distinct from a Cloudflare account API token. Long-lived TURN credentials remain in the user's own issuer Worker.
 
 ## State and recovery
 
@@ -15,7 +14,7 @@ Direct workspaces use `<prefix>/_studio/v1/rooms/<uuid>/`: `public/control.json`
 
 All direct object operations and presigning execute in the browser. Conditional writes reject concurrent edits rather than silently overwriting another device. IndexedDB holds media, upload progress, participant IDs, and a non-secret workspace locator. Bucket-session participant tokens are placeholders, not provider credentials; reconnecting the correct workspace is mandatory before resuming upload. The existing hosted invitation capabilities remain in local recovery records as before.
 
-Direct sessions need no application API for studio state, capture, guest admission, uploads, or signaling once the static application is loaded. Each participant owns a signaling mailbox in the bucket. Calls use public Cloudflare STUN; this direct mode currently has no managed TURN relay, so restrictive networks may prevent a call while local capture/upload still work. Hosted calls retain Cloudflare TURN. Signaling polling incurs bucket operations and is not a free replacement for TURN.
+Direct sessions need no application API for studio state, capture, guest admission, uploads, or signaling once the static application is loaded. Each participant owns a signaling mailbox in the bucket. Calls use public Cloudflare STUN, plus optional user-provided TURN via the included issuer. Restrictive networks may prevent a call without TURN while local capture/upload still work. Signaling polling incurs bucket operations and is not a free replacement for TURN.
 
 Direct captures estimate time using device clocks. Synchronize device clocks before recording; they do not inherit the hosted API's server clock estimate. Direct cloud playback currently assembles verified chunks into a Blob; large originals should be saved from the local capture copy using the existing streaming file picker. Hosted streaming downloads are unchanged.
 
