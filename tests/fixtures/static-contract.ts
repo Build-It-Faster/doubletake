@@ -67,8 +67,10 @@ try {
   const local = await solo.newPage();
   local.on('pageerror', error => errors.push(error.message));
   await local.goto(base);
+  await expect(local.getByRole('link', { name: 'GitHub' })).toHaveAttribute('href', 'https://github.com/Build-It-Faster/doubletake');
   await local.getByRole('link', { name: 'Record on this device' }).click();
   await expect(local.getByRole('heading', { name: 'Record on this device' })).toBeVisible();
+  await expect(local.getByRole('link', { name: 'GitHub' })).toHaveAttribute('href', 'https://github.com/Build-It-Faster/doubletake');
   await local.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
   await local.reload();
   await expect.poll(() => local.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);

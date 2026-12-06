@@ -212,6 +212,7 @@ function navigation(m: Snapshot, h: H) {
         h.summary([], [h.span([h.Class('connection-dot'), h.AriaHidden(true)], []), h.span([], ['Bucket']), h.span([h.Class('sr-only')], [' connection settings'])]),
         h.div([h.Class('connection-settings-panel')], [h.strong([h.Id('bucket-status')], [`Connected: ${m.bucket}`]), hint(h, `Folder: ${m.prefix || '/'} · ${m.host ? 'Host access' : 'Invited guest access'}`), hint(h, 'Keys stay in this tab. Reloading requires reconnecting.'), button(h, m, 'Disconnect bucket', 'disconnect', { id: 'logout', variant: 'text-button danger', disabled: m.joined }), m.joined ? hint(h, 'Leave the studio before switching buckets.') : null]),
       ]) : null,
+      !m.joined ? h.a([h.Class('text-button'), h.Href('https://github.com/Build-It-Faster/doubletake')], ['GitHub']) : null,
     ]),
   ]);
 }
