@@ -1,23 +1,27 @@
 # Doubletake
 
-Doubletake is a local-first podcast recording studio that uploads original audio and video directly to your R2 bucket. Each participant records on their device, even if the call drops. Host the static site yourself and invite guests without requiring them to create an account.
+Doubletake is a browser-based podcast recorder. It saves original audio and video on each participant’s device, even if the call drops. Record solo and download your files, or bring a private Cloudflare R2 bucket to record with guests.
+
+## Start here
+
+[Open Doubletake](https://build-it-faster.github.io/doubletake/).
+
+| If you want to… | Do this |
+| --- | --- |
+| Try a solo recording | Choose **Record on this device**, then **Start recording**. Check mic levels first if you like. **Stop recording** saves the take in this browser for playback and download. |
+| Host a recording with guests | Connect an [existing R2 bucket](infra/bring-your-own/README.md#use-an-existing-bucket), or [create one with OpenTofu](infra/bring-your-own/README.md#create-a-bucket-with-opentofu). Create a session, copy the guest invite, then enter the studio. |
+| Join as a guest | Open the host’s invite, enter your name, and allow the microphone or camera when prompted. The host starts and stops the take. |
+
+Solo recording needs no account or keys. Shared studios upload directly to the host’s bucket. Hosts reconnect their bucket after reloading, and guests reopen their invite. Download any recordings you want to keep before clearing browser data.
 
 ## Run locally
-
-Try the [GitHub Pages demo](https://build-it-faster.github.io/doubletake/). Choose **Record on this device** to record solo audio or video, play it back, and download original files. Browser copies stay on this device. Bucket credentials are only required for the bring-your-own R2 workflow.
 
 ```sh
 bun install --frozen-lockfile
 bun run dev
 ```
 
-Open http://localhost:3000. Connect a private R2 bucket, or load the private connection JSON exported by the OpenTofu starter. Credentials stay in memory; reconnect after reload. Recordings and pending uploads stay in IndexedDB. Guests enter through scoped invitation links without an account.
-
-## Bring your infrastructure
-
-[OpenTofu starter and setup instructions](infra/bring-your-own/README.md) provision a private bucket, CORS, a bucket-scoped key, and optional Cloudflare TURN credential issuer in **your account**. The website itself can run on GitHub Pages. The issuer is only for expiring relay credentials; studio state and signaling live in the bucket.
-
-Use bucket-scoped S3 credentials in the browser, not an account-wide Cloudflare API token. The long-lived TURN key stays in the optional issuer Worker. Costs are billed by your own infrastructure provider; no account-wide spend cap is configured.
+Open http://localhost:3000. Use that origin in your bucket CORS policy if you want to test shared recording locally.
 
 ## Build and verify
 
@@ -27,12 +31,11 @@ bun run check
 bun run test
 bunx playwright install chromium
 bun run test:static
-bun run build:turn
 ```
 
 Publish only `dist/` to an HTTPS static host. GitHub Pages project subpaths work without server rewrites. The manual Pages workflow requires an explicit `publish=true`; it needs no application/provider secrets.
 
-[Architecture, hosting, and trust boundaries](docs/static-client.md). [Bucket data/capability format](docs/bucket-sessions.md).
+[Architecture and hosting](docs/static-client.md) · [Bucket format](docs/bucket-sessions.md) · [Optional TURN relay](infra/bring-your-own/README.md#optional-turn-relay)
 
 The [legacy managed backend guide](docs/legacy-managed-deployment.md) covers recovery of existing hosted data. Export old browser recordings before switching hosting origins.
 

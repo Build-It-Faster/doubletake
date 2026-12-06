@@ -77,12 +77,19 @@ resource "restapi_object" "turn" {
   force_new                 = ["name"]
   ignore_all_server_changes = true
 }
+locals {
+  issuer_bundle       = "${path.module}/../../.turn-build/index.js"
+  issuer_bundle_ready = fileexists(local.issuer_bundle)
+}
 resource "cloudflare_workers_script" "issuer" {
-  count              = var.enable_turn ? 1 : 0
-  account_id         = var.account_id
-  script_name        = var.issuer_name
-  content_file       = "${path.module}/../../.turn-build/index.js"
-  content_sha256     = filesha256("${path.module}/../../.turn-build/index.js")
+  count       = var.enable_turn ? 1 : 0
+  account_id  = var.account_id
+  script_name = var.issuer_name
+  # The provider validates script content before expanding count. The
+  # precondition prevents the fallback from ever being deployed.
+  content            = local.issuer_bundle_ready ? null : "export default {};"
+  content_file       = local.issuer_bundle_ready ? local.issuer_bundle : null
+  content_sha256     = local.issuer_bundle_ready ? filesha256(local.issuer_bundle) : null
   main_module        = "issuer.js"
   compatibility_date = "2026-11-03"
   bindings = [
@@ -92,6 +99,10 @@ resource "cloudflare_workers_script" "issuer" {
     { name = "TURN_KEY_TOKEN", type = "secret_text", text = sensitive(jsondecode(restapi_object.turn[0].create_response).result.secret) }
   ]
   lifecycle {
+    precondition {
+      condition     = local.issuer_bundle_ready
+      error_message = "Run bun run build:turn from the repository root before enabling TURN."
+    }
     precondition {
       condition     = can(regex("^[a-z0-9-]+$", var.workers_subdomain))
       error_message = "Set workers_subdomain from Workers & Pages account settings."

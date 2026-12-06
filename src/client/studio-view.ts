@@ -27,11 +27,13 @@ function field(h: H, id: string, label: string, attrs: Attribute<Message>[] = []
 function connection(m: Snapshot, h: H) {
   const connecting = m.busy.some(action => ['connect', 'paste', 'file'].includes(action));
   return h.section([h.Id('connection-screen'), h.Class('connect-screen'), ...hide(h, m.connected)], [
-    h.div([h.Class('page-heading')], [h.div([], [h.h1([h.Id('connect-heading'), h.Tabindex(-1)], [m.resumeStudio ? 'Reconnect to your studio' : 'Choose how to record']), hint(h, m.resumeStudio ? 'Hosts reconnect the bucket. Guests reopen the original invite. Saved recordings are still on this device.' : 'Record a solo take here, or connect your own bucket to record with guests.')])]),
+    h.div([h.Class('page-heading')], [h.div([], [h.h1([h.Id('connect-heading'), h.Tabindex(-1)], [m.resumeStudio ? 'Reconnect to your studio' : 'Choose how to record']), hint(h, m.resumeStudio ? 'Hosts reconnect the bucket. Guests reopen the original invite. Saved recordings are still on this device.' : 'Record solo in your browser. To record with someone else, connect a bucket and send them an invite.')])]),
     m.resumeStudio ? null :
       h.section([h.Class('local-entry')], [h.a([h.Class('primary'), h.Href('./record.html')], ['Record on this device'])]),
     h.section([h.Id('connection-panel'), h.Class('connection-panel')], [
       h.h2([], ['Connect your bucket']),
+      hint(h, 'The host connects a private Cloudflare R2 bucket. Guests can join by invite.'),
+      h.details([h.Class('connection-help')], [h.summary([], ['Need to set up your bucket?']), hint(h, `Allow ${location.origin} in your bucket’s CORS policy.`), h.a([h.Class('text-button'), h.Href('https://github.com/Build-It-Faster/doubletake/blob/main/infra/bring-your-own/README.md'), h.Target('_blank'), h.Rel('noreferrer')], ['Bucket setup guide'])]),
       h.div([h.Class('connection-imports')], [
         h.form([h.Id('bucket-json-form'), h.Attribute('autocomplete', 'off'), h.OnSubmit(requested('paste'))], [
           h.label([h.For('bucket-json')], ['Paste connection JSON']),
@@ -62,7 +64,6 @@ function connection(m: Snapshot, h: H) {
           button(h, m, connecting ? 'Connecting…' : 'Connect R2 bucket', 'connect', { submit: true, variant: 'primary', disabled: connecting }),
         ]),
       ]),
-      h.details([h.Class('connection-help')], [h.summary([], ['Need to set up your bucket?']), hint(h, 'Clone the repository and apply infra/bring-your-own with OpenTofu. Export browser_connection as JSON. Keep your bucket private and allow this site’s origin in its CORS rules.'), h.a([h.Href('https://developers.cloudflare.com/r2/buckets/cors/'), h.Target('_blank'), h.Rel('noreferrer')], ['R2 CORS instructions'])]),
     ]),
     h.p([h.Class('connection-footnote')], ['No Doubletake account. Your bucket holds your sessions. Reconnect after reloading; credentials are never saved in browser storage.']),
   ]);

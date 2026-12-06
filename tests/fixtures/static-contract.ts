@@ -69,6 +69,10 @@ try {
   await local.setViewportSize({ width: 320, height: 720 });
   await local.goto(base);
   assert.ok(await local.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await local.getByText('Need to set up your bucket?', { exact: true }).click();
+  await expect(local.getByText(`Allow ${origin} in your bucket’s CORS policy.`)).toBeVisible();
+  await expect(local.getByRole('link', { name: 'Bucket setup guide' })).toHaveAttribute('href', /\/infra\/bring-your-own\/README\.md$/);
+  await local.getByText('Need to set up your bucket?', { exact: true }).click();
   await expect(local.getByRole('link', { name: 'GitHub' })).toHaveAttribute('href', 'https://github.com/Build-It-Faster/doubletake');
   await local.getByRole('link', { name: 'Record on this device' }).click();
   await expect(local.getByRole('heading', { name: 'Record on this device' })).toBeVisible();
