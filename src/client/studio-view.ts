@@ -104,7 +104,7 @@ function gain(h: H, compact = false) {
   ]);
 }
 function greenroom(m: Snapshot, h: H) {
-  return h.section([h.Id('greenroom'), h.Class('panel'), ...hide(h, m.joined)], [h.div([h.Class('preflight-heading')], [h.h2([], ['Get ready to join']), h.span([h.Class(`readiness${m.devicesReady ? ' ready' : ''}`), h.Role('status')], [m.devicesReady ? 'Devices checked' : 'Check your camera & mic'])]), hint(h, m.host ? 'Share the guest invite whenever you’re ready. Check your devices, then enter the studio.' : 'No account or bucket setup needed. Choose a name and check your devices to join.'),
+  return h.section([h.Id('greenroom'), h.Class('panel'), ...hide(h, m.joined)], [h.div([h.Class('preflight-heading')], [h.h2([], ['Get ready to join']), h.span([h.Class(`readiness${m.devicesReady ? ' ready' : ''}`), h.Role('status')], [m.devicesReady ? 'Devices checked' : 'Device check optional'])]), hint(h, m.host ? 'Enter your name and join. You can copy the guest invite before joining.' : 'No account or bucket setup needed. Enter your name and join.'),
     h.form([h.Id('join-form'), h.OnSubmit(requested('join'))], [
       h.div([h.Class('join-fields')], [field(h, 'display-name', 'Your name', [h.Attribute('maxlength', '60'), h.Required(true), h.Placeholder('What should we call you?')]),
         ...(['camera', 'microphone'] as const).map(kind => h.div([], [h.label([h.For(kind)], [kind === 'camera' ? 'Camera' : 'Microphone']),
@@ -130,9 +130,10 @@ function track(m: Snapshot, h: H, asset: Snapshot['assets'][number]) {
     h.span([h.Class('track-status')], [asset.status]),
     h.div([h.Class('track-actions')], [
       asset.local || asset.cloud ? button(h, m, `Play ${asset.kind}`, 'play', { target: asset.id }) : null,
-      asset.local || asset.cloud ? h.details([h.Class('asset-options')], [h.summary([], ['More']), h.div([], [
-        ...(asset.local ? [action('Play local copy', 'local-play'), action('Save local copy', 'save')] : []),
-        ...(asset.cloud ? [action('Play uploaded original', 'cloud-play'), action('Download original', 'download')] : []),
+      asset.local || asset.cloud ? action(`Download ${asset.kind}`, asset.local ? 'save' : 'download') : null,
+      asset.local && asset.cloud ? h.details([h.Class('asset-options')], [h.summary([], ['More']), h.div([], [
+        action('Play local copy', 'local-play'), action('Save local copy', 'save'),
+        action('Play uploaded original', 'cloud-play'), action('Download original', 'download'),
       ])]) : null,
     ]),
   ]);

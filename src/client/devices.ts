@@ -1,4 +1,9 @@
 import { MicGainMeter } from './mic-gain';
+export function captureErrorMessage(error: unknown) {
+  if (error instanceof DOMException && error.name === 'NotAllowedError') return 'Allow microphone or camera access in your browser, then try again.';
+  return error instanceof Error ? error.message : String(error);
+}
+
 export class DevicePreview {
   stream?: MediaStream;
   private selection = '';

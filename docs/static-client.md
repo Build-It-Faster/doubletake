@@ -2,7 +2,7 @@
 
 Doubletake uses a static client and storage you provision. The legacy managed Worker is documented for data recovery.
 
-**Record on this device** uses the same capture and export tools without bucket credentials. Solo takes are stored in IndexedDB and can be played or downloaded from the same browser. After the site has loaded and its offline cache is ready, recording and export work offline. Use the bucket workflow for invitations and shared studios.
+**Record on this device** uses the same mic-gain check, capture, and export tools without bucket credentials. Start recording directly or check your microphone levels first. Solo takes are stored in IndexedDB and can be played or downloaded from the same browser. After the site has loaded and its offline cache is ready, recording and export work offline. Use the bucket workflow for invitations and shared studios.
 
 ## Architecture
 

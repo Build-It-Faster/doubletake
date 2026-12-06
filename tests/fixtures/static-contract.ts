@@ -78,8 +78,8 @@ try {
   await local.reload();
   await local.getByRole('button', { name: 'Start recording' }).click();
   await expect(local.getByRole('status')).toHaveText('Recording on this device…');
+  await expect(local.locator('[data-mic-current]')).toHaveText(/\d/);
   await local.getByRole('button', { name: 'Stop recording' }).click();
-  await expect(local.getByRole('status')).toHaveText('Take saved on this device.');
   await expect(local.getByRole('heading', { name: 'Take 1 · WAV' })).toBeVisible();
   await local.reload();
   await local.getByRole('button', { name: 'Play WAV' }).click();
@@ -90,6 +90,13 @@ try {
   assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
   assert.ok(wav.length > 44);
   await local.getByLabel('Capture', { exact: true }).selectOption('video');
+  await local.getByRole('button', { name: 'Check microphone' }).click();
+  await expect(local.getByRole('button', { name: 'Turn off preview' })).toBeVisible();
+  await local.getByText('Detailed mic levels').click();
+  await expect(local.locator('[data-mic-current]')).toHaveText(/\d/);
+  assert.equal(await local.getByRole('heading', { name: /^Take 2/ }).count(), 0);
+  await local.getByRole('button', { name: 'Turn off preview' }).click();
+  await expect(local.getByRole('meter', { name: 'Microphone level' })).toBeHidden();
   await local.getByRole('button', { name: 'Start recording' }).click();
   await expect(local.getByRole('status')).toHaveText('Recording on this device…');
   await expect(local.locator('#local-preview')).toBeVisible();
@@ -99,12 +106,19 @@ try {
   const videoDownload = local.waitForEvent('download');
   await local.getByRole('button', { name: 'Download original video' }).click();
   assert.ok((await readFile(await (await videoDownload).path())).length > 1000);
+  await local.evaluate(() => Object.defineProperty(MediaRecorder.prototype, 'ondataavailable', { set() {}, configurable: true }));
+  await local.getByRole('button', { name: 'Start recording' }).click();
+  await expect.poll(() => local.locator('#local-video').evaluate(video => (video as HTMLVideoElement).currentTime)).toBeGreaterThan(0.25);
+  await local.getByRole('button', { name: 'Stop recording' }).click();
+  await expect(local.getByRole('status')).toContainText('Only the WAV was saved');
+  await expect(local.getByRole('heading', { name: 'Take 3 · WAV' })).toBeVisible();
   await local.getByRole('link', { name: 'Connect a bucket' }).click();
   await expect(local.getByLabel('Paste connection JSON')).toBeVisible();
   assert.deepEqual(soloRequests, [], 'Local demo requested non-static infrastructure');
   await solo.close();
 
   const ctx = await browser.newContext({ serviceWorkers: 'block', permissions: ['camera', 'microphone', 'clipboard-read', 'clipboard-write'] });
+  await ctx.addInitScript(() => { Reflect.deleteProperty(window, 'showSaveFilePicker'); });
   ctx.setDefaultTimeout(15000);
   await ctx.route(origin + '/**', async route => {
     const url = new URL(route.request().url());
@@ -232,6 +246,16 @@ try {
   await expect(guest.getByText('No account or bucket setup needed.', { exact: false })).toBeVisible();
   assert.equal(new URL(guest.url()).hash, '');
   await guest.getByLabel('Your name').fill('Guest');
+  const guestProfile = () => [...objects.entries()].find(([key]) => key.endsWith(`/participants/${invite.participant}/profile.json`))?.[1];
+  const beforeDeniedJoin = guestProfile();
+  await guest.evaluate(() => Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+    configurable: true,
+    value: async () => { throw new DOMException('Permission denied', 'NotAllowedError'); },
+  }));
+  await guest.getByRole('button', { name: 'Enter studio' }).click();
+  await expect(guest.locator('#notice-message')).toContainText('Allow microphone or camera access');
+  assert.equal(guestProfile(), beforeDeniedJoin);
+  await guest.evaluate(() => Reflect.deleteProperty(navigator.mediaDevices, 'getUserMedia'));
   await guest.getByRole('button', { name: 'Enter studio' }).click();
   await expect(guest.locator('#in-studio')).toBeVisible({ timeout: 20000 });
   await expect(p.locator('#call-state')).toHaveText('Call connected', { timeout: 30000 });
@@ -248,6 +272,7 @@ try {
   await new Promise(resolve => setTimeout(resolve, 2500));
   await guest.getByRole('button', { name: 'Stop my recording' }).click();
   await expect(guest.locator('#record-state')).toContainText('Local recorder stopped');
+  await expect(guest.locator('#device-status-label')).toContainText('Waiting for internet');
   await guestContext.setOffline(false);
   disconnected.delete(guestContext);
   await p.getByRole('button', { name: 'Stop recording', exact: true }).click();
@@ -270,10 +295,20 @@ try {
   assert.equal(guestSources.length, 2);
   await p.getByRole('tab', { name: 'Takes' }).click();
   await expect(p.locator('#tracks .track-row')).toHaveCount(4, { timeout: 15000 });
-  await p.locator('.take-person').filter({ has: p.getByRole('heading', { name: 'Host', exact: true }) }).getByRole('button', { name: 'Play WAV', exact: true }).click();
+  const hostTracks = p.locator('.take-person').filter({ has: p.getByRole('heading', { name: 'Host', exact: true }) });
+  await hostTracks.getByRole('button', { name: 'Play WAV', exact: true }).click();
   await expect(p.locator('#recording-playback')).toBeVisible();
   await expect(p.locator('#playback-status')).toContainText('Playing from this device');
   await p.getByRole('button', { name: 'Close recording preview' }).click();
+  const hostDownload = p.waitForEvent('download');
+  await hostTracks.getByRole('button', { name: 'Download WAV', exact: true }).click();
+  assert.equal((await readFile(await (await hostDownload).path())).toString('ascii', 0, 4), 'RIFF');
+  await p.locator('.session-menu > summary').click();
+  const timingDownload = p.waitForEvent('download');
+  await p.getByRole('button', { name: 'Download timing manifest' }).click();
+  const manifest = JSON.parse(await readFile(await (await timingDownload).path(), 'utf8'));
+  assert.equal(manifest.takes.length, 1);
+  assert.equal(manifest.recordings.length, 4);
   await p.getByRole('tab', { name: 'Takes' }).focus(); await p.keyboard.press('Home');
   await expect(p.getByRole('tab', { name: 'Studio' })).toBeFocused();
   await expect(p.locator('#studio-screen')).toBeVisible();
@@ -337,6 +372,15 @@ try {
   await expect(p.locator('#device-status')).toBeVisible();
   assert.equal(await p.locator('#device-status').evaluate(el => getComputedStyle(el).position), 'static');
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await p.getByText('Enter keys manually', { exact: true }).click();
+  await p.getByLabel('Cloudflare account ID').fill(connection.accountId);
+  await p.getByLabel('R2 bucket', { exact: true }).fill(connection.bucket);
+  await p.getByLabel('Studio folder').fill(connection.prefix);
+  await p.getByLabel('Access key ID').fill(connection.accessKeyId);
+  await p.getByLabel('Secret access key').fill(connection.secretAccessKey);
+  await p.getByRole('button', { name: 'Connect R2 bucket', exact: true }).click();
+  await expect(p.locator('#sessions-heading')).toBeVisible();
+  await expect(p.locator('#bucket-secret')).toHaveValue('');
   assert.deepEqual(apiCalls, []); assert.deepEqual(errors, []);
   console.log('Foldkit: Pages subpath, scoped guest credentials, two-browser P2P, offline capture/upload recovery, playback, keyboard tabs, mobile layout and zero hosted API calls passed');
 } finally { await browser.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }

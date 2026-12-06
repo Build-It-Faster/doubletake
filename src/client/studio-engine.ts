@@ -2,10 +2,10 @@ import { homeURL, assetURL, studioURL, currentStudio, currentView } from './navi
 import { api, roomPath } from './api';
 import { BucketWorkspace } from './bucket/workspace';
 import { bucketSession, setBucketSession, restoreBucketInvite } from './bucket/session';
-import { localDB, localWorkspace, recoverInterrupted, forgetRecording, type Identity, type LocalRecording } from './local';
+import { availableRecordingBytes, localDB, localWorkspace, recoverInterrupted, forgetRecording, type Identity, type LocalRecording } from './local';
 import { LocalRecorder } from './recorder';
 import { Uploader } from './uploader';
-import { DevicePreview } from './devices';
+import { captureErrorMessage, DevicePreview } from './devices';
 import { RecordingPlayback } from './playback';
 import { localRecordingBlob, saveLocalRecording } from './download';
 import { connectStudioCall, type StudioCall } from './call';
@@ -50,7 +50,7 @@ export function createStudioEngine(emit: (snapshot: Snapshot) => void) {
   const preview = new DevicePreview(element('preview-video'), element('mic-meter'), element('preview-label'));
   const playback = new RecordingPlayback(element('recording-playback'));
   const recorder = new LocalRecorder(failure, () => { void refreshLocal(); });
-  const uploader = new Uploader(text => { if (text) patch({ uploadStatus: text }); void refreshLocal(); });
+  const uploader = new Uploader(() => { void refreshLocal(); });
   const auth = () => { if (!identity) throw new Error('Enter the studio first.'); return identity; };
   const base = () => `/rooms/${roomId}`;
   const sessionIdentity = () => identity || reviewIdentity;
@@ -88,9 +88,33 @@ export function createStudioEngine(emit: (snapshot: Snapshot) => void) {
       const pending = recordings.reduce((sum, r) => sum + Math.max(0, r.bytes - r.uploadedBytes), 0);
       const percent = total ? Math.min(100, Math.floor((total - pending) / total * 100)) : 0;
       const finalizing = recordings.some(r => r.stopped !== null && !r.synced), interrupted = recordings.filter(r => r.interrupted).length;
+      const workspace = bucketSession();
+      const guest = workspace?.guest;
+      const waiting = recordings.filter(r => !r.synced && (r.bytes > r.uploadedBytes || r.stopped !== null) &&
+        (!workspace || r.identity.workspace !== workspace.id || guest && (guest.expires <= Date.now() || r.room !== guest.room || r.identity.participantId !== guest.participant)));
+      const hasUploads = pending > 0 || finalizing;
+      let uploadState = total ? 'Upload complete' : recordings.length ? 'No media saved' : 'This device is ready';
+      let uploadStatus = 'All saved chunks are verified in your bucket.';
+      if (hasUploads && !navigator.onLine) {
+        uploadState = 'Waiting for internet';
+        uploadStatus = 'Reconnect to the internet to resume uploads. You can preview and save local copies below.';
+      } else if (waiting.length) {
+        uploadState = 'Waiting for bucket access';
+        const help: string[] = [];
+        if (waiting.some(r => r.identity.workspace && r.identity.isHost)) help.push('Reconnect the recording’s bucket.');
+        if (waiting.some(r => r.identity.workspace && !r.identity.isHost)) help.push('Reopen the original guest invite, or ask the host for a fresh invite if it expired.');
+        help.push('You can preview and save local copies below.');
+        uploadStatus = help.join(' ');
+      } else if (hasUploads && uploader.paused) {
+        uploadState = 'Uploads paused';
+        uploadStatus = 'Uploads paused. Local capture continues; resume before leaving.';
+      } else if (hasUploads) {
+        uploadState = uploader.lastError ? 'Waiting to retry' : pending ? 'Uploading' : 'Confirming uploads';
+        uploadStatus = uploader.lastError || 'Uploading in the background. Keep this tab open until finished.';
+      }
       patch({ total, pending, percent, paused: uploader.paused, recording: recorder.active,
-        deviceStatus: `${recorder.active ? 'Recording locally' : pending ? uploader.paused ? 'Uploads paused' : 'Uploading' : finalizing ? 'Confirming uploads' : total ? 'Upload complete' : recordings.length ? 'No media saved' : 'This device is ready'}${pending ? ` · ${size(pending)} waiting to upload` : ''}${!recorder.active && interrupted ? ` · ${interrupted} interrupted captures` : ''}`,
-        uploadStatus: uploader.paused ? 'Uploads paused. Local capture continues; resume before leaving.' : uploader.lastError || (!pending && recordings.every(r => r.synced || !r.expected) ? 'All saved chunks are verified in your bucket.' : 'Uploading in the background. Keep this tab open until finished.'),
+        deviceStatus: `${recorder.active ? 'Recording locally' : uploadState}${pending ? ` · ${size(pending)} waiting to upload` : ''}${!recorder.active && interrupted ? ` · ${interrupted} interrupted captures` : ''}`,
+        uploadStatus,
         saved: recordings.map(r => ({ id: r.id, title: `${r.identity.roomName} / ${r.identity.name} / Take ${r.take}`, kind: r.kind === 'pcm' ? 'WAV' : 'A/V',
           detail: `${size(r.uploadedBytes)} / ${size(r.bytes)} uploaded · ${r.synced ? r.expected ? 'verified in bucket' : 'no media saved' : r.stopped === null ? 'recording locally' : 'upload pending'}${r.interrupted ? ' · interrupted; playback may need repair' : ''}`,
           percent: r.bytes ? Math.min(100, Math.floor(r.uploadedBytes / r.bytes * 100)) : 0, playable: r.stopped !== null && r.expected > 0, synced: r.synced })),
@@ -100,8 +124,7 @@ export function createStudioEngine(emit: (snapshot: Snapshot) => void) {
     finally { refreshing = false; if (refreshAgain) { refreshAgain = false; void refreshLocal(); } }
   }
   async function storage() {
-    const estimate = await navigator.storage.estimate();
-    freeBytes = estimate.quota ? Math.max(0, estimate.quota - (estimate.usage || 0)) : undefined;
+    freeBytes = await availableRecordingBytes();
     persistent = await navigator.storage.persisted?.() || false;
     patch({ free: freeBytes === undefined ? 'Unknown' : size(freeBytes), storage: `${freeBytes === undefined ? 'Storage quota unknown' : `${size(freeBytes)} available`} · ${persistent ? 'persistent storage granted' : 'browser-managed storage; keep local backups'}` });
     if (state.joined && recorder.active && freeBytes !== undefined && freeBytes < 100e6) {
@@ -191,15 +214,21 @@ export function createStudioEngine(emit: (snapshot: Snapshot) => void) {
   }
   async function join() {
     if (!roomId || state.joined) return;
+    const target = roomId, workspace = bucketSession();
+    if (!workspace) throw new Error('Reconnect the studio before joining.');
     if (!navigator.mediaDevices || !window.MediaRecorder || !window.AudioWorkletNode) throw new Error('Use current desktop Chrome or Edge over HTTPS or localhost.');
     await navigator.storage.persist?.(); await storage();
     if (freeBytes !== undefined && freeBytes < 500e6) throw new Error('Less than 500 MB of browser storage is available. Free space before recording.');
-    const db = await localDB, candidate = await db.get('identities', roomId);
-    const existing = candidate?.workspace === bucketSession()?.id ? candidate : undefined;
-    const result = await api(`${base()}/join`, { method: 'POST', body: { name: input('display-name'), resume: existing ? { participantId: existing.participantId, token: existing.token } : undefined } });
-    const next: Identity = { workspace: bucketSession()!.id, room: roomId, participantId: result.participantId, token: result.token, name: result.name, isHost: result.isHost, roomName: result.roomName };
+    const db = await localDB, candidate = await db.get('identities', target);
+    const existing = candidate?.workspace === workspace.id ? candidate : undefined;
+    const selected = await preview.acquire(input('camera'), input('microphone'));
+    if (disposed || roomId !== target || bucketSession() !== workspace) { await preview.stop(); return; }
+    patch({ devicesReady: true });
+    const result = await api(`/rooms/${target}/join`, { method: 'POST', body: { name: input('display-name'), resume: existing ? { participantId: existing.participantId, token: existing.token } : undefined } });
+    if (disposed || roomId !== target || bucketSession() !== workspace) { await preview.stop(); return; }
+    const next: Identity = { workspace: workspace.id, room: target, participantId: result.participantId, token: result.token, name: result.name, isHost: result.isHost, roomName: result.roomName };
     await db.put('identities', next);
-    stream = await preview.acquire(input('camera'), input('microphone'));
+    stream = selected;
     captureError = ''; identity = next; reviewIdentity = next; stoppedTake = 0;
     for (const track of stream.getTracks()) track.addEventListener('ended', () => {
       if (!state.joined) return;
@@ -342,9 +371,10 @@ export function createStudioEngine(emit: (snapshot: Snapshot) => void) {
       }
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) {
-        if (['preview', 'devices', 'join'].includes(action)) patch({ devicesReady: false });
+        const deviceAction = ['preview', 'devices', 'join'].includes(action);
+        if (deviceAction) patch({ devicesReady: !!preview.stream });
         const labels: Record<string, string> = { accountId: 'Cloudflare account ID', bucket: 'R2 bucket name', prefix: 'studio folder', accessKeyId: 'R2 access key ID', secretAccessKey: 'R2 secret access key', sessionToken: 'session token', turnIssuer: 'TURN relay details' };
-        notice(error instanceof ZodError ? `Check your ${labels[String(error.issues[0]?.path[0])] || 'connection details'}. Use the complete connection JSON exported by OpenTofu, or check the manual fields.` : message(error));
+        notice(error instanceof ZodError ? `Check your ${labels[String(error.issues[0]?.path[0])] || 'connection details'}. Use the complete connection JSON exported by OpenTofu, or check the manual fields.` : deviceAction ? captureErrorMessage(error) : message(error));
         if (!state.joined) focusPage('notice');
       }
     }
@@ -367,6 +397,7 @@ export function createStudioEngine(emit: (snapshot: Snapshot) => void) {
     uploader.start(); await refreshLocal();
     if (roomId && bucketSession()) await studio(); else await home();
     listen(window, 'online', () => { void uploader.tick(); if (state.joined) void poll(); else void review(); });
+    listen(window, 'offline', () => { void refreshLocal(); });
     listen(window, 'beforeunload', event => { if (recorder.active || state.pending > 0) { event.preventDefault(); (event as BeforeUnloadEvent).returnValue = ''; } });
     listen(window, 'popstate', () => {
       if (state.joined) { history.pushState(null, '', studioURL(roomId!, state.view)); notice('Leave the studio before switching sessions.'); return; }

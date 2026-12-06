@@ -70,7 +70,10 @@ export class MicGainMeter {
     this.update('[data-mic-hits]', String(this.hits));
     this.update('[data-mic-advice]', advice.title); this.update('[data-mic-detail]', advice.detail);
     document.querySelectorAll('[data-mic-advice]').forEach(el => { (el as HTMLElement).dataset.tone = advice.tone; });
-    for (const id of ['mic-meter', 'studio-mic-meter']) (document.getElementById(id) as HTMLMeterElement).value = Math.min(1, data.peak);
+    for (const id of ['mic-meter', 'studio-mic-meter']) {
+      const meter = document.getElementById(id) as HTMLMeterElement | null;
+      if (meter) meter.value = Math.min(1, data.peak);
+    }
     this.scheduleDraw();
   }
   private scheduleDraw() {

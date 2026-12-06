@@ -1,22 +1,25 @@
 import { localRecordingBlob, saveLocalRecording } from './download';
-import { forgetRecording, localDB, localWorkspace, recoverInterrupted, type Identity } from './local';
+import { captureErrorMessage, DevicePreview } from './devices';
+import { availableRecordingBytes, forgetRecording, localDB, localWorkspace, recoverInterrupted, type Identity } from './local';
 import { assetURL } from './navigation';
 import { LocalRecorder } from './recorder';
 
 const mode = document.querySelector<HTMLSelectElement>('#capture-mode')!;
 const start = document.querySelector<HTMLButtonElement>('#start-recording')!;
 const stop = document.querySelector<HTMLButtonElement>('#stop-recording')!;
+const check = document.querySelector<HTMLButtonElement>('#check-microphone')!;
 const status = document.getElementById('local-status')!;
 const preview = document.getElementById('local-preview')!;
 const video = preview.querySelector('video')!;
+const gain = document.getElementById('local-gain')!;
+const devices = new DevicePreview(video, document.querySelector<HTMLMeterElement>('#mic-meter')!, document.getElementById('local-preview-label')!);
 const library = document.getElementById('saved-recordings')!;
 const playback = document.getElementById('local-playback')!;
 const identity: Identity = { workspace: localWorkspace, room: localWorkspace, participantId: localWorkspace, token: '', isHost: true, name: 'You', roomName: 'On this device' };
-let stream: MediaStream | undefined;
 let playbackURL: string | undefined;
 let take = 0;
 let captureError = '';
-let phase: 'idle' | 'starting' | 'recording' | 'stopping' = 'idle';
+let phase: 'idle' | 'checking' | 'starting' | 'recording' | 'stopping' = 'idle';
 
 const recorder = new LocalRecorder(error => {
   captureError = error;
@@ -26,7 +29,7 @@ const recorder = new LocalRecorder(error => {
 });
 
 function report(error: unknown) {
-  status.textContent = error instanceof Error ? error.message : String(error);
+  status.textContent = captureErrorMessage(error);
 }
 
 function closePlayback() {
@@ -87,29 +90,47 @@ async function loadLibrary() {
   empty.className = 'hint';
   empty.textContent = 'No recordings saved yet.';
   library.replaceChildren(...(rows.length ? rows : [empty]));
+  return records.filter(recording => recording.take === take && recording.stopped !== null && recording.bytes > 0);
 }
 
-function releaseDevices() {
-  stream?.getTracks().forEach(track => track.stop());
-  stream = undefined;
-  video.srcObject = null;
+async function releaseDevices() {
   preview.hidden = true;
+  gain.hidden = true;
+  check.textContent = 'Check microphone';
+  await devices.stop();
+}
+
+async function openDevices() {
+  const stream = await devices.acquire(mode.value === 'video' ? '' : 'none', '');
+  preview.hidden = !stream.getVideoTracks().length;
+  gain.hidden = false;
+  return stream;
+}
+
+function setIdle() {
+  phase = 'idle';
+  start.hidden = false;
+  start.disabled = false;
+  stop.hidden = true;
+  stop.disabled = false;
+  check.hidden = false;
+  check.disabled = false;
+  mode.disabled = false;
 }
 
 async function finishCapture() {
-  releaseDevices();
   try {
-    await loadLibrary();
-    status.textContent = captureError || 'Take saved on this device.';
+    await releaseDevices();
+    const saved = await loadLibrary();
+    if (captureError) status.textContent = captureError;
+    else if (!saved.length) status.textContent = 'No media was saved. Try recording a little longer.';
+    else if (saved.length === 1) {
+      const format = saved[0]!.kind === 'pcm' ? 'WAV' : mode.value === 'video' ? 'original video' : 'original audio';
+      status.textContent = `Only the ${format} was saved. Try recording a little longer if you need both files.`;
+    } else if (saved.some(recording => recording.interrupted)) status.textContent = 'Take recovered. Check playback before exporting the interrupted files.';
+    else status.textContent = 'Take saved on this device.';
   } catch (error) { report(error); }
-  finally {
-    phase = 'idle';
-    start.hidden = false;
-    start.disabled = false;
-    stop.hidden = true;
-    stop.disabled = false;
-    mode.disabled = false;
-  }
+  finally { setIdle(); start.focus(); }
 }
 
 async function stopCapture(interrupted = false) {
@@ -126,38 +147,56 @@ start.addEventListener('click', async () => {
   if (phase !== 'idle') return;
   phase = 'starting';
   start.disabled = true;
+  check.disabled = true;
   mode.disabled = true;
   captureError = '';
   closePlayback();
   status.textContent = 'Opening your devices…';
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { sampleRate: { ideal: 48000 }, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-      video: mode.value === 'video' ? { width: { ideal: 1920 }, height: { ideal: 1080 } } : false,
-    });
-    if (stream.getVideoTracks().length) {
-      preview.hidden = false;
-      video.srcObject = stream;
-    }
+    const free = await availableRecordingBytes().catch(() => undefined);
+    if (free === 0) throw new Error('Browser storage is full. Download and remove older recordings to free space.');
+    const stream = await openDevices();
     await recorder.start(stream, identity, ++take, 0);
+    void navigator.storage.persist?.().catch(() => {});
     phase = 'recording';
     stream.getTracks().forEach(track => track.addEventListener('ended', () => {
       captureError = 'A recording device disconnected. Any saved audio or video is available below.';
       void stopCapture(true);
     }, { once: true }));
     start.hidden = true;
+    check.hidden = true;
     stop.hidden = false;
     stop.focus();
-    status.textContent = 'Recording on this device…';
+    status.textContent = free !== undefined && free < 500e6 ? 'Recording on this device… Browser storage is low.' : 'Recording on this device…';
   } catch (error) {
-    captureError = error instanceof DOMException && error.name === 'NotAllowedError'
-      ? 'Allow access to your microphone or camera in your browser, then try again.'
-      : error instanceof Error ? error.message : String(error);
+    captureError = captureErrorMessage(error);
     await recorder.stop(0, true).catch(() => {});
     await finishCapture();
   }
 });
 
+async function checkDevices(open: boolean) {
+  if (phase !== 'idle') return;
+  phase = 'checking';
+  start.disabled = true;
+  check.disabled = true;
+  mode.disabled = true;
+  status.textContent = open ? 'Opening your devices…' : 'Turning off preview…';
+  try {
+    if (open) {
+      await openDevices();
+      check.textContent = 'Turn off preview';
+      status.textContent = 'Speak at your recording level, then start when ready.';
+    } else {
+      await releaseDevices();
+      status.textContent = 'Ready to record.';
+    }
+  } catch (error) { report(error); }
+  finally { setIdle(); }
+}
+
+check.addEventListener('click', () => void checkDevices(!devices.stream));
+mode.addEventListener('change', () => { if (devices.stream) void checkDevices(false); });
 stop.addEventListener('click', () => void stopCapture());
 window.addEventListener('beforeunload', event => {
   if (phase === 'recording' || phase === 'stopping') event.preventDefault();
@@ -175,7 +214,7 @@ if (!navigator.locks || !navigator.mediaDevices || !window.MediaRecorder || !win
     }
     await recoverInterrupted(new Set());
     await loadLibrary();
-    start.disabled = false;
+    setIdle();
     status.textContent = 'Ready to record.';
     await new Promise<void>(resolve => window.addEventListener('pagehide', () => resolve(), { once: true }));
   }).catch(report);

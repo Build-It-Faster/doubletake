@@ -6,6 +6,7 @@
   .local-entry h2 {@apply mt-0}
   .local-demo {@apply max-w-3xl pb-10}
   .local-demo .preview-frame {@apply mt-4}
+  .local-demo .gain-panel {@apply mt-4}
   .local-actions {@apply mt-4 flex flex-wrap items-center gap-3}
   .local-library {@apply mt-8}
   .local-recording {@apply border-b border-border py-4}

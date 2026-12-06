@@ -35,11 +35,31 @@
       </select>
       <div id="local-preview" class="preview-frame" hidden>
         <video id="local-video" autoplay muted playsinline aria-label="Your camera preview"></video>
+        <span id="local-preview-label"></span>
       </div>
       <div class="local-actions">
         <button id="start-recording" class="primary" type="button" disabled>Start recording</button>
+        <button id="check-microphone" class="secondary" type="button" disabled>Check microphone</button>
         <button id="stop-recording" class="primary" type="button" hidden>Stop recording</button>
         <p id="local-status" class="hint" role="status">Opening browser storage…</p>
+      </div>
+      <div id="local-gain" class="gain-panel" hidden>
+        <h3>Mic gain</h3>
+        <meter id="mic-meter" min="0" max="1" value="0" aria-label="Microphone level"></meter>
+        <div class="gain-advice">
+          <strong data-mic-advice>Check your microphone before recording.</strong>
+          <span data-mic-detail>Aim for loudest peaks between −12 and −6 dBFS.</span>
+        </div>
+        <details class="gain-analysis">
+          <summary>Detailed mic levels</summary>
+          <div class="gain-metrics">
+            <div><span>Current peak</span><strong data-mic-current>—</strong><small>dBFS</small></div>
+            <div><span>10s maximum</span><strong data-mic-loudest>—</strong><small>dBFS</small></div>
+            <div><span>Ceiling hits</span><strong data-mic-hits>0</strong><small>50 ms windows</small></div>
+          </div>
+          <canvas data-mic-chart aria-label="Ten second microphone peak and RMS level history"></canvas>
+          <button class="text-button" type="button" data-mic-reset>Reset peaks</button>
+        </details>
       </div>
     </section>
     <section class="local-library" aria-labelledby="saved-heading">
