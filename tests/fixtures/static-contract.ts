@@ -100,10 +100,12 @@ try {
   await local.getByRole('button', { name: 'Check microphone' }).click();
   await expect(local.getByRole('button', { name: 'Turn off preview' })).toBeVisible();
   await expect(local.locator('#local-playback')).toBeEmpty();
-  await local.getByText('Detailed mic levels').click();
+  await expect(local.locator('[data-mic-chart]')).toBeVisible();
   await expect(local.locator('[data-mic-current]')).toHaveText(/\d/);
   assert.ok(await local.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await local.screenshot({ path: '/tmp/doubletake-mic-check-320.png', fullPage: true });
+  await local.getByText('Detailed mic levels').click();
+  await expect(local.locator('[data-mic-chart]')).toBeHidden();
   assert.equal(await local.getByRole('heading', { name: /^Take 2/ }).count(), 0);
   await local.getByRole('button', { name: 'Turn off preview' }).click();
   await expect(local.getByRole('meter', { name: 'Microphone level' })).toBeHidden();
@@ -237,6 +239,10 @@ try {
   assert.equal(new URL(inviteURL).pathname, '/doubletake/');
   await p.getByRole('button', { name: 'Check camera & microphone', exact: true }).click();
   await expect(p.getByText('Devices checked', { exact: true })).toBeVisible();
+  const micDetails = p.locator('#preflight-gain-details');
+  await expect(micDetails.locator('[data-mic-chart]')).toBeVisible();
+  await micDetails.getByText('Detailed mic levels').click();
+  await expect(micDetails.locator('[data-mic-chart]')).toBeHidden();
   assert.ok(await p.locator('#preview-video').evaluate((video: HTMLVideoElement) => !!video.srcObject));
   await p.getByLabel('Your name').fill('Host');
   await p.getByRole('button', { name: 'Enter studio' }).click();

@@ -95,7 +95,7 @@ function home(m: Snapshot, h: H) {
 function gain(h: H, compact = false) {
   return h.div([h.Class('gain-panel preflight-gain')], [
     h.div([h.Class('flex items-center justify-between gap-3')], [h.span([h.Class('section-label')], ['MIC GAIN CHECK']), h.button([h.Type('button'), h.Class('text-button'), h.DataAttribute('mic-reset', '')], ['Reset peaks'])]),
-    h.details([h.Id(compact ? 'studio-gain-details' : 'preflight-gain-details'), h.Class('gain-analysis')], [h.summary([], ['Detailed mic levels']),
+    h.details([h.Id(compact ? 'studio-gain-details' : 'preflight-gain-details'), h.Class('gain-analysis'), h.Open(true)], [h.summary([], ['Detailed mic levels']),
       h.div([h.Class('gain-metrics')], [['Current peak', 'current', '—', 'dBFS'], ['10s maximum', 'loudest', '—', 'dBFS'], ['Ceiling hits', 'hits', '0', '50 ms windows']].map(([label, key, value, unit]) => h.div([], [h.span([], [label!]), h.strong([h.DataAttribute(`mic-${key}`, '')], [value!]), h.small([], [unit!])]))),
       h.canvas([h.DataAttribute('mic-chart', ''), h.Attribute('aria-label', 'Ten second microphone peak and RMS level history')], []),
     ]),
