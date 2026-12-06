@@ -2,6 +2,8 @@ import { serveStatic } from 'hono/bun';
 import { app } from './app';
 app.use('/app.js', serveStatic({ root: './dist' }));
 app.use('/style.css', serveStatic({ root: './dist' }));
+const serveAsset = serveStatic({ root: './dist' });
+app.get('/:asset', (c, next) => /^(?:(?:app|record)\.[a-f0-9]{16}\.js|style\.[a-f0-9]{16}\.css|record\.(?:html|js))$/.test(c.req.param('asset')) ? serveAsset(c, next) : next());
 app.get('/sw.js', c => { c.header('Cache-Control', 'no-cache'); return serveStatic({ path: './dist/sw.js' })(c, async () => {}); });
 app.use('/mic-meter-worklet.js', serveStatic({ root: './dist' }));
 app.use('/pcm-worklet.js', serveStatic({ root: './dist' }));

@@ -27,9 +27,11 @@ function field(h: H, id: string, label: string, attrs: Attribute<Message>[] = []
 function connection(m: Snapshot, h: H) {
   const connecting = m.busy.some(action => ['connect', 'paste', 'file'].includes(action));
   return h.section([h.Id('connection-screen'), h.Class('connect-screen'), ...hide(h, m.connected)], [
-    h.div([h.Class('page-heading')], [h.div([], [h.p([h.Class('eyebrow')], ['YOUR STUDIO · YOUR STORAGE']), h.h1([h.Id('connect-heading'), h.Tabindex(-1)], [m.resumeStudio ? 'Reconnect to your studio' : 'Connect your bucket']), hint(h, 'Record together. Keep the originals in your own storage.')])]),
-    m.resumeStudio ? h.div([h.Class('context-note')], [hint(h, 'This studio is ready to reopen. Reconnect your bucket below, or reopen the original guest invitation. Saved recordings are still on this device.')]) : null,
+    h.div([h.Class('page-heading')], [h.div([], [h.h1([h.Id('connect-heading'), h.Tabindex(-1)], [m.resumeStudio ? 'Reconnect to your studio' : 'Choose how to record']), hint(h, 'Record a solo take here, or connect your own bucket to record with guests.')])]),
+    m.resumeStudio ? h.div([h.Class('context-note')], [hint(h, 'This studio is ready to reopen. Reconnect your bucket below, or reopen the original guest invitation. Saved recordings are still on this device.')]) :
+      h.section([h.Class('panel local-entry')], [h.div([], [h.h2([], ['Try Doubletake without setup']), hint(h, 'Capture a solo take and download it from this browser.')]), h.a([h.Class('primary'), h.Href('./record.html')], ['Record on this device'])]),
     h.section([h.Id('connection-panel'), h.Class('connection-panel panel')], [
+      h.h2([], ['Connect your bucket']),
       h.div([h.Class('connection-imports')], [
         h.form([h.Id('bucket-json-form'), h.Attribute('autocomplete', 'off'), h.OnSubmit(requested('paste'))], [
           h.label([h.For('bucket-json')], ['Paste connection JSON']),

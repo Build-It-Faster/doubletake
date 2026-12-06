@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f1f0e9">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="description" content="Record a podcast take and save the originals on this device.">
+  <title>Record on this device · Doubletake</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./record.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="./" aria-label="Doubletake home"><span class="brand-icon" aria-hidden="true">D</span>Doubletake</a>
+    <a class="text-button" href="./">Connect a bucket</a>
+  </header>
+  <main class="local-demo">
+    <div class="page-heading">
+      <div>
+        <h1>Record on this device</h1>
+        <p class="hint">Record a solo take. Your files stay in this browser until you download them.</p>
+      </div>
+    </div>
+    <section class="panel" aria-labelledby="capture-heading">
+      <h2 id="capture-heading">New take</h2>
+      <label for="capture-mode">Capture</label>
+      <select id="capture-mode">
+        <option value="audio">Microphone only</option>
+        <option value="video">Camera and microphone</option>
+      </select>
+      <div id="local-preview" class="preview-frame" hidden>
+        <video id="local-video" autoplay muted playsinline aria-label="Your camera preview"></video>
+      </div>
+      <div class="local-actions">
+        <button id="start-recording" class="primary" type="button" disabled>Start recording</button>
+        <button id="stop-recording" class="primary" type="button" hidden>Stop recording</button>
+        <p id="local-status" class="hint" role="status">Opening browser storage…</p>
+      </div>
+    </section>
+    <section class="local-library" aria-labelledby="saved-heading">
+      <h2 id="saved-heading">Saved recordings</h2>
+      <p class="hint">Download files you want to keep. Clearing site data removes your browser copies.</p>
+      <div id="saved-recordings" class="room-list"></div>
+      <div id="local-playback" class="local-playback"></div>
+    </section>
+    <noscript>Enable JavaScript to record on this device.</noscript>
+  </main>
+</body>
+</html>

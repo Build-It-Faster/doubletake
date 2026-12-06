@@ -126,7 +126,8 @@ export default {
       return env.ROOMS.getByName(room ? `room:${room}` : 'catalog').fetch(request);
     }
     const path = /^\/studio\/[a-f0-9-]+(?:\/takes)?\/?$/.test(url.pathname) ? '/' : url.pathname;
-    if (!['/', '/app.js', '/style.css', '/sw.js', '/pcm-worklet.js', '/mic-meter-worklet.js'].includes(path)) return new Response('Not found', { status: 404 });
+    if (!['/', '/record.html', '/app.js', '/record.js', '/style.css', '/sw.js', '/pcm-worklet.js', '/mic-meter-worklet.js'].includes(path)
+      && !/^\/(?:(?:app|record)\.[a-f0-9]{16}\.js|style\.[a-f0-9]{16}\.css)$/.test(path)) return new Response('Not found', { status: 404 });
     if (!['GET', 'HEAD'].includes(request.method)) return new Response('Method not allowed', { status: 405 });
     // Assets only: no bucket media delivery or VOD route is introduced here.
     const assetURL = new URL(path, request.url);

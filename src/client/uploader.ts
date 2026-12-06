@@ -1,4 +1,4 @@
-import { localDB, updateRecording, type LocalRecording } from './local';
+import { localDB, localWorkspace, updateRecording, type LocalRecording } from './local';
 import { api, roomPath } from './api';
 export class Uploader {
   private running = false;
@@ -21,7 +21,7 @@ export class Uploader {
       const db = await localDB;
       let firstError: unknown;
       for (const rec of await db.getAll('recordings')) {
-        if (rec.synced || (!rec.expected && rec.stopped === null)) continue;
+        if (rec.identity.workspace === localWorkspace || rec.synced || (!rec.expected && rec.stopped === null)) continue;
         try { await this.uploadRecording(rec); } catch (error) { firstError ??= error; }
       }
       if (firstError) throw firstError;

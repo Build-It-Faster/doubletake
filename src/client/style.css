@@ -1,6 +1,18 @@
 @import "tailwindcss";
 @source "./";
 
+@layer components {
+  .local-entry {@apply mb-5 flex flex-wrap items-center justify-between gap-4}
+  .local-entry h2 {@apply mt-0}
+  .local-demo {@apply max-w-3xl pb-10}
+  .local-demo .preview-frame {@apply mt-4}
+  .local-actions {@apply mt-4 flex flex-wrap items-center gap-3}
+  .local-library {@apply mt-8}
+  .local-recording {@apply border-b border-border py-4}
+  .local-playback {@apply mt-4}
+  .local-playback :is(audio, video) {@apply mb-2 w-full}
+}
+
 /* Swiss editorial grid, studio-console hierarchy; semantic tokens follow shadcn/ui. */
 :root {
   --background:#f1f0e9; --foreground:#242b26; --card:#fbfaf6; --card-foreground:#242b26;

@@ -4,9 +4,9 @@ import { createHash, createHmac } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 const servedAssets: string[] = [];
-const isAsset = (asset: string) => ['index.html', 'app.js', 'style.css', 'pcm-worklet.js', 'mic-meter-worklet.js', 'sw.js'].includes(asset) || /^(?:app\.[a-f0-9]{16}\.js|style\.[a-f0-9]{16}\.css)$/.test(asset);
+const isAsset = (asset: string) => ['index.html', 'record.html', 'app.js', 'record.js', 'style.css', 'pcm-worklet.js', 'mic-meter-worklet.js', 'sw.js'].includes(asset) || /^(?:(?:app|record)\.[a-f0-9]{16}\.js|style\.[a-f0-9]{16}\.css)$/.test(asset);
 let legacyBuild = false;
-const legacyWorker = (await readFile('src/client/sw.js', 'utf8')).replace('__APP_ASSET__', 'app.js').replace('__STYLE_ASSET__', 'style.css').replace('__BUILD_VERSION__', 'legacy-test');
+const legacyWorker = (await readFile('src/client/sw.js', 'utf8')).replace("'record.html', ", '').replace("'__RECORD_ASSET__', ", '').replace('__APP_ASSET__', 'app.js').replace('__STYLE_ASSET__', 'style.css').replace('__BUILD_VERSION__', 'legacy-test');
 const server = createServer(async (req, res) => {
   const path = new URL(req.url || '/', 'http://localhost').pathname;
   const asset = path === '/doubletake/' ? 'index.html' : path.startsWith('/doubletake/') ? path.slice('/doubletake/'.length) : '';
@@ -56,6 +56,52 @@ try {
     const result = await new Promise(resolve => { read.onsuccess = () => resolve(read.result); }); db.close(); return result;
   }), 'keep saved media');
   await upgradeContext.close();
+
+  const solo = await browser.newContext({ permissions: ['camera', 'microphone'] });
+  await solo.addInitScript(() => { Reflect.deleteProperty(window, 'showSaveFilePicker'); });
+  const soloRequests: string[] = [];
+  solo.on('request', req => {
+    const url = new URL(req.url());
+    if (url.protocol !== 'blob:' && (url.origin !== origin || !url.pathname.startsWith('/doubletake/') || req.method() !== 'GET')) soloRequests.push(req.url());
+  });
+  const local = await solo.newPage();
+  local.on('pageerror', error => errors.push(error.message));
+  await local.goto(base);
+  await local.getByRole('link', { name: 'Record on this device' }).click();
+  await expect(local.getByRole('heading', { name: 'Record on this device' })).toBeVisible();
+  await local.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
+  await local.reload();
+  await expect.poll(() => local.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+  await solo.setOffline(true);
+  await local.reload();
+  await local.getByRole('button', { name: 'Start recording' }).click();
+  await expect(local.getByRole('status')).toHaveText('Recording on this device…');
+  await local.getByRole('button', { name: 'Stop recording' }).click();
+  await expect(local.getByRole('status')).toHaveText('Take saved on this device.');
+  await expect(local.getByRole('heading', { name: 'Take 1 · WAV' })).toBeVisible();
+  await local.reload();
+  await local.getByRole('button', { name: 'Play WAV' }).click();
+  await expect(local.locator('#local-playback audio')).toBeVisible();
+  const wavDownload = local.waitForEvent('download');
+  await local.getByRole('button', { name: 'Download WAV' }).click();
+  const wav = await readFile(await (await wavDownload).path());
+  assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
+  assert.ok(wav.length > 44);
+  await local.getByLabel('Capture', { exact: true }).selectOption('video');
+  await local.getByRole('button', { name: 'Start recording' }).click();
+  await expect(local.getByRole('status')).toHaveText('Recording on this device…');
+  await expect(local.locator('#local-preview')).toBeVisible();
+  await expect.poll(() => local.locator('#local-video').evaluate(video => (video as HTMLVideoElement).currentTime)).toBeGreaterThan(0.25);
+  await local.getByRole('button', { name: 'Stop recording' }).click();
+  await expect(local.getByRole('heading', { name: 'Take 2 · original video' })).toBeVisible();
+  const videoDownload = local.waitForEvent('download');
+  await local.getByRole('button', { name: 'Download original video' }).click();
+  assert.ok((await readFile(await (await videoDownload).path())).length > 1000);
+  await local.getByRole('link', { name: 'Connect a bucket' }).click();
+  await expect(local.getByLabel('Paste connection JSON')).toBeVisible();
+  assert.deepEqual(soloRequests, [], 'Local demo requested non-static infrastructure');
+  await solo.close();
+
   const ctx = await browser.newContext({ serviceWorkers: 'block', permissions: ['camera', 'microphone', 'clipboard-read', 'clipboard-write'] });
   ctx.setDefaultTimeout(15000);
   await ctx.route(origin + '/**', async route => {

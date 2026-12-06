@@ -4,6 +4,8 @@ Doubletake is a local-first podcast recording studio that uploads original audio
 
 ## Run locally
 
+Try the [GitHub Pages demo](https://build-it-faster.github.io/doubletake-public/). Choose **Record on this device** to record solo audio or video, play it back, and download original files. Browser copies stay on this device. Bucket credentials are only required for the bring-your-own R2 workflow.
+
 ```sh
 bun install --frozen-lockfile
 bun run dev
@@ -23,6 +25,7 @@ Use bucket-scoped S3 credentials in the browser, not an account-wide Cloudflare 
 bun run build
 bun run check
 bun run test
+bunx playwright install chromium
 bun run test:static
 bun run build:turn
 ```

@@ -2,7 +2,7 @@ import { homeURL, assetURL, studioURL, currentStudio, currentView } from './navi
 import { api, roomPath } from './api';
 import { BucketWorkspace } from './bucket/workspace';
 import { bucketSession, setBucketSession, restoreBucketInvite } from './bucket/session';
-import { localDB, recoverInterrupted, forgetRecording, type Identity, type LocalRecording } from './local';
+import { localDB, localWorkspace, recoverInterrupted, forgetRecording, type Identity, type LocalRecording } from './local';
 import { LocalRecorder } from './recorder';
 import { Uploader } from './uploader';
 import { DevicePreview } from './devices';
@@ -83,7 +83,7 @@ export function createStudioEngine(emit: (snapshot: Snapshot) => void) {
     if (refreshing) { refreshAgain = true; return; }
     refreshing = true;
     try {
-      recordings = await (await localDB).getAll('recordings');
+      recordings = (await (await localDB).getAll('recordings')).filter(recording => recording.identity.workspace !== localWorkspace);
       const total = recordings.reduce((sum, r) => sum + r.bytes, 0);
       const pending = recordings.reduce((sum, r) => sum + Math.max(0, r.bytes - r.uploadedBytes), 0);
       const percent = total ? Math.min(100, Math.floor((total - pending) / total * 100)) : 0;

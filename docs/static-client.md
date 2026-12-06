@@ -2,6 +2,8 @@
 
 Doubletake uses a static client and storage you provision. The legacy managed Worker is documented for data recovery.
 
+**Record on this device** uses the same capture and export tools without bucket credentials. Solo takes are stored in IndexedDB and can be played or downloaded from the same browser. After the site has loaded and its offline cache is ready, recording and export work offline. Use the bucket workflow for invitations and shared studios.
+
 ## Architecture
 
 - Any HTTPS static host serves the built HTML/CSS/JavaScript and AudioWorklets. GitHub Pages works at a repository subpath; navigation uses `?studio=<uuid>&view=takes`, and invitations add a private URL fragment. No custom SPA rewrite or 404 fallback is needed.
