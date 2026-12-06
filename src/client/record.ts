@@ -184,6 +184,7 @@ async function checkDevices(open: boolean) {
   status.textContent = open ? 'Opening your devices…' : 'Turning off preview…';
   try {
     if (open) {
+      closePlayback();
       await openDevices();
       check.textContent = 'Turn off preview';
       status.textContent = 'Speak at your recording level, then start when ready.';

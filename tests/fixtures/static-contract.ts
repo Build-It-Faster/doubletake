@@ -66,10 +66,17 @@ try {
   });
   const local = await solo.newPage();
   local.on('pageerror', error => errors.push(error.message));
+  await local.setViewportSize({ width: 320, height: 720 });
   await local.goto(base);
+  assert.ok(await local.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await expect(local.getByRole('link', { name: 'GitHub' })).toHaveAttribute('href', 'https://github.com/Build-It-Faster/doubletake');
   await local.getByRole('link', { name: 'Record on this device' }).click();
   await expect(local.getByRole('heading', { name: 'Record on this device' })).toBeVisible();
+  const soloStart = local.getByRole('button', { name: 'Start recording' });
+  await expect(soloStart).toBeInViewport();
+  assert.ok((await soloStart.boundingBox())!.height >= 44);
+  assert.ok(await local.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await local.screenshot({ path: '/tmp/doubletake-solo-320.png', fullPage: true });
   await expect(local.getByRole('link', { name: 'GitHub' })).toHaveAttribute('href', 'https://github.com/Build-It-Faster/doubletake');
   await local.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
   await local.reload();
@@ -92,8 +99,11 @@ try {
   await local.getByLabel('Capture', { exact: true }).selectOption('video');
   await local.getByRole('button', { name: 'Check microphone' }).click();
   await expect(local.getByRole('button', { name: 'Turn off preview' })).toBeVisible();
+  await expect(local.locator('#local-playback')).toBeEmpty();
   await local.getByText('Detailed mic levels').click();
   await expect(local.locator('[data-mic-current]')).toHaveText(/\d/);
+  assert.ok(await local.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await local.screenshot({ path: '/tmp/doubletake-mic-check-320.png', fullPage: true });
   assert.equal(await local.getByRole('heading', { name: /^Take 2/ }).count(), 0);
   await local.getByRole('button', { name: 'Turn off preview' }).click();
   await expect(local.getByRole('meter', { name: 'Microphone level' })).toBeHidden();
@@ -207,6 +217,7 @@ try {
   assert.equal(new URL(p.url()).pathname, '/doubletake/'); assert.ok(new URL(p.url()).searchParams.has('studio'));
   await expect(p.locator('#connection-screen')).toBeHidden();
   await expect(p.locator('#studio-name')).toBeFocused();
+  await expect(p.getByRole('button', { name: 'Enter studio' })).toBeInViewport();
   await p.screenshot({ path: '/tmp/doubletake-preflight-mobile.png', fullPage: true });
   // Closing/reopening is available before joining and must retain media nodes.
   await p.locator('#preview-video').evaluate(video => { (window as typeof window & { originalPreview: Element }).originalPreview = video; });

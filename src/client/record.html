@@ -23,25 +23,24 @@
     <div class="page-heading">
       <div>
         <h1>Record on this device</h1>
-        <p class="hint">Record a solo take. Your files stay in this browser until you download them.</p>
+        <p class="hint">Record a solo take and download the files from this browser.</p>
       </div>
     </div>
-    <section class="panel" aria-labelledby="capture-heading">
-      <h2 id="capture-heading">New take</h2>
+    <section aria-label="New take">
       <label for="capture-mode">Capture</label>
       <select id="capture-mode">
         <option value="audio">Microphone only</option>
         <option value="video">Camera and microphone</option>
       </select>
-      <div id="local-preview" class="preview-frame" hidden>
-        <video id="local-video" autoplay muted playsinline aria-label="Your camera preview"></video>
-        <span id="local-preview-label"></span>
-      </div>
       <div class="local-actions">
         <button id="start-recording" class="primary" type="button" disabled>Start recording</button>
         <button id="check-microphone" class="secondary" type="button" disabled>Check microphone</button>
         <button id="stop-recording" class="primary" type="button" hidden>Stop recording</button>
         <p id="local-status" class="hint" role="status">Opening browser storage…</p>
+      </div>
+      <div id="local-preview" class="preview-frame" hidden>
+        <video id="local-video" autoplay muted playsinline aria-label="Your camera preview"></video>
+        <span id="local-preview-label"></span>
       </div>
       <div id="local-gain" class="gain-panel" hidden>
         <h3>Mic gain</h3>

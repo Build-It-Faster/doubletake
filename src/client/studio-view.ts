@@ -27,19 +27,19 @@ function field(h: H, id: string, label: string, attrs: Attribute<Message>[] = []
 function connection(m: Snapshot, h: H) {
   const connecting = m.busy.some(action => ['connect', 'paste', 'file'].includes(action));
   return h.section([h.Id('connection-screen'), h.Class('connect-screen'), ...hide(h, m.connected)], [
-    h.div([h.Class('page-heading')], [h.div([], [h.h1([h.Id('connect-heading'), h.Tabindex(-1)], [m.resumeStudio ? 'Reconnect to your studio' : 'Choose how to record']), hint(h, 'Record a solo take here, or connect your own bucket to record with guests.')])]),
-    m.resumeStudio ? h.div([h.Class('context-note')], [hint(h, 'This studio is ready to reopen. Reconnect your bucket below, or reopen the original guest invitation. Saved recordings are still on this device.')]) :
-      h.section([h.Class('panel local-entry')], [h.div([], [h.h2([], ['Try Doubletake without setup']), hint(h, 'Capture a solo take and download it from this browser.')]), h.a([h.Class('primary'), h.Href('./record.html')], ['Record on this device'])]),
-    h.section([h.Id('connection-panel'), h.Class('connection-panel panel')], [
+    h.div([h.Class('page-heading')], [h.div([], [h.h1([h.Id('connect-heading'), h.Tabindex(-1)], [m.resumeStudio ? 'Reconnect to your studio' : 'Choose how to record']), hint(h, m.resumeStudio ? 'Hosts reconnect the bucket. Guests reopen the original invite. Saved recordings are still on this device.' : 'Record a solo take here, or connect your own bucket to record with guests.')])]),
+    m.resumeStudio ? null :
+      h.section([h.Class('local-entry')], [h.a([h.Class('primary'), h.Href('./record.html')], ['Record on this device'])]),
+    h.section([h.Id('connection-panel'), h.Class('connection-panel')], [
       h.h2([], ['Connect your bucket']),
       h.div([h.Class('connection-imports')], [
         h.form([h.Id('bucket-json-form'), h.Attribute('autocomplete', 'off'), h.OnSubmit(requested('paste'))], [
           h.label([h.For('bucket-json')], ['Paste connection JSON']),
-          h.textarea([h.Id('bucket-json'), h.DataAttribute('slot', 'textarea'), h.Rows(5), h.Required(true), h.Spellcheck(false), h.Autocomplete('off'), h.Attribute('autocorrect', 'off'), h.Attribute('autocapitalize', 'off'), h.Attribute('aria-describedby', 'bucket-json-hint'), h.Placeholder('Paste the connection JSON from OpenTofu'), h.Disabled(connecting)]),
+          h.textarea([h.Id('bucket-json'), h.DataAttribute('slot', 'textarea'), h.Rows(3), h.Required(true), h.Spellcheck(false), h.Autocomplete('off'), h.Attribute('autocorrect', 'off'), h.Attribute('autocapitalize', 'off'), h.Attribute('aria-describedby', 'bucket-json-hint'), h.Placeholder('Paste the connection JSON from OpenTofu'), h.Disabled(connecting)]),
           hint(h, 'Keys stay in this tab and clear from this box after connecting.', 'bucket-json-hint'),
           button(h, m, connecting ? 'Connecting…' : 'Connect pasted JSON', 'paste', { submit: true, variant: 'primary', disabled: connecting, attrs: [h.AriaBusy(connecting)] }),
         ]),
-        h.div([h.Class('file-import')], [h.h2([], ['Have a connection file?']), hint(h, 'Use the JSON exported by the included OpenTofu setup.'),
+        h.div([h.Class('file-import')], [
           h.label([h.For('bucket-file')], ['Load your OpenTofu connection JSON']),
           h.input([h.Id('bucket-file'), h.Type('file'), h.Attribute('accept', 'application/json,.json'), h.Disabled(connecting), h.OnChange(() => requested('file'))]),
         ]),
@@ -113,12 +113,12 @@ function greenroom(m: Snapshot, h: H) {
           ]),
         ])),
       ]),
+      h.div([h.Class('join-footer')], [hint(h, 'The host can record your selected camera and microphone. Keep this tab open during capture.'), button(h, m, m.busy.includes('join') ? 'Joining…' : 'Enter studio', 'join', { submit: true, id: 'join-button', variant: 'primary', disabled: m.closed || m.busy.includes('preview') || m.busy.includes('devices') })]),
       h.div([h.Class(`preflight${m.devicesReady ? ' checked' : ''}`)], [h.div([h.Class('space-y-4')], [
         h.div([h.Class('preview-frame'), ...hide(h, !m.devicesReady && !m.busy.includes('preview') && !m.busy.includes('join'))], [h.video([h.Id('preview-video'), h.Attribute('autoplay', ''), h.Attribute('playsinline', ''), h.Muted(true)], []), h.span([h.Id('preview-label')], ['Your camera preview appears here.'])]),
         h.div([h.Class('flex items-center gap-4')], [button(h, m, m.busy.includes('preview') ? 'Checking devices…' : m.devicesReady ? 'Recheck camera & microphone' : 'Check camera & microphone', 'preview', { id: 'preview', disabled: m.busy.includes('join') || m.busy.includes('devices') }), h.meter([h.Id('mic-meter'), h.Attribute('min', '0'), h.Attribute('max', '1'), h.Attribute('value', '0'), h.Attribute('aria-label', 'Microphone level')], [])]),
         h.details([h.Class('preflight-storage')], [h.summary([], ['Local storage']), hint(h, m.storage, 'storage-detail')]),
       ]), h.div([...hide(h, !m.devicesReady)], [gain(h)])]),
-      h.div([h.Class('join-footer')], [hint(h, 'Entering lets your host record your selected camera and microphone. Keep this tab open during capture and upload.'), button(h, m, m.busy.includes('join') ? 'Joining…' : 'Enter studio', 'join', { submit: true, id: 'join-button', variant: 'primary', disabled: m.closed || m.busy.includes('preview') || m.busy.includes('devices') })]),
     ]),
   ]);
 }
