@@ -1,6 +1,6 @@
 # Doubletake
 
-A static, local-first recording studio. Bring your own R2 bucket and optional TURN relay; the browser handles capture, bucket state, signing, uploads, and peer signaling. No Doubletake account or application backend is required.
+Doubletake is a local-first podcast recording studio that uploads original audio and video directly to your R2 bucket. Each participant records on their device, even if the call drops. Host the static site yourself and invite guests without requiring them to create an account.
 
 ## Run locally
 
@@ -34,3 +34,7 @@ Publish only `dist/` to an HTTPS static host. GitHub Pages project subpaths work
 The [legacy managed backend guide](docs/legacy-managed-deployment.md) covers recovery of existing hosted data. Export old browser recordings before switching hosting origins.
 
 Capture ends at original recordings and an editor handoff manifest. Audience streaming, editing, transcription, and publishing remain separate work.
+
+## License
+
+[MIT](LICENSE)
